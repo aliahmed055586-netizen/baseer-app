@@ -1,0 +1,95 @@
+name: scribe_me_app
+description: Baseer — accessibility-first AI companion (clean-room reimplementation of a studied architecture).
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.9.0 <4.0.0"
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # state management / DI / fp
+  flutter_bloc: ^9.1.0
+  bloc: ^9.0.0
+  equatable: ^2.0.7
+  dartz: ^0.10.1
+  get_it: ^8.0.3
+  provider: ^6.1.2
+
+  # networking
+  dio: ^5.8.0
+  http_parser: ^4.1.0
+
+  # storage
+  hive: ^2.2.3
+  hive_flutter: ^1.1.0
+  shared_preferences: ^2.5.3
+  flutter_secure_storage: ^9.2.4
+  path_provider: ^2.1.5
+
+  # ui / i18n
+  easy_localization: ^3.0.7
+  intl: ^0.20.2
+  flutter_screenutil: ^5.9.3
+  cupertino_icons: ^1.0.8
+
+  # media & capture
+  camera: ^0.11.1
+  image_picker: ^1.1.2
+  file_picker: ^9.2.1
+  photo_manager: ^3.7.1
+  video_player: ^2.9.5
+  audioplayers: ^6.4.0
+
+  # NOTE: record 5.2.1 transitively pulls record_linux 0.7.2, whose API predates
+  # record_platform_interface 1.6.0 and fails `flutter build`/`compile` with a
+  # missing `request` named parameter. Upgraded to the current record line
+  # (7.1.2) which pulls record_linux 2.1.x + record_platform_interface 2.1.0
+  # (both implement the 1.6.0 interface; the 0.7.2 plugin is abandoned).
+  record: ^7.1.2
+
+  flutter_tts: ^4.2.2
+  share_plus: ^10.1.4
+  url_launcher: ^6.3.1
+
+  # platform utils
+  permission_handler: ^11.4.0
+  device_info_plus: ^11.4.0
+  package_info_plus: ^8.3.0
+  connectivity_plus: ^6.1.4
+  uuid: ^4.5.1
+
+  # ml & device features
+  google_mlkit_face_detection: ^0.15.1
+  google_mlkit_image_labeling: ^0.16.0
+  flutter_compass: ^0.8.1
+  gal: ^2.3.1
+  image: ^4.12.0
+  speech_to_text: ^7.5.0
+  just_audio: ^0.10.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/translations/
+    - assets/icons/
+    - assets/images/
+    - assets/audio/
+    - assets/fonts/cairo/OFL.txt
+  fonts:
+    # Cairo is bundled as the upstream variable font (SIL OFL, see
+    # assets/fonts/cairo/OFL.txt). One file covers the 200-700 weight range;
+    # Flutter applies the `wght` axis for FontWeight requests.
+    - family: Cairo
+      fonts:
+        - asset: assets/fonts/cairo/Cairo-Variable.ttf

@@ -1,0 +1,27 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    # keep the build honest but do not fail on stylistic nags
+    deprecated_member_use: warning
+    deprecated_member_use_from_same_package: ignore
+    use_build_context_synchronously: warning
+  exclude:
+    - "**/*.g.dart"
+    - "**/*.freezed.dart"
+    - build/**
+    - android/**
+  language:
+    strict-casts: false
+    strict-raw-types: false
+
+linter:
+  rules:
+    prefer_const_constructors: false
+    prefer_const_literals_to_create_immutables: false
+    avoid_print: true
+    use_key_in_widget_constructors: false
+    library_private_types_in_public_api: false
+    sort_child_properties_last: false
+    prefer_single_quotes: true
+    always_use_package_imports: false
