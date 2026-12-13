@@ -23,7 +23,14 @@ class SpeechService {
   bool _available = false;
   bool _initialized = false;
   Timer? _restart;
-  Duration _pause = const Duration(milliseconds: 1600);
+  // Let Android detect end of speech. A plugin pauseFor also starts a
+  // countdown before *any* words, cutting off the user every 1.6 seconds.
+  Duration? _pause;
+  Timer? _watchdog;
+  int _attempt = 0;
+  bool _opening = false;
+  bool _triedGenericArabic = false;
+  final failure = ValueNotifier<String?>(null);
   Future<bool>? _starting;
   int _session = 0;
   final listeningState = ValueNotifier<bool>(false);
@@ -82,23 +89,38 @@ class SpeechService {
     try {
       _available = await _speech.initialize(
         onError: (error) {
+          if (!_keepAlive) return;
+          _watchdog?.cancel();
+          _opening = false;
           _lastError = '${error.errorMsg} (permanent=${error.permanent})';
           AppLogger.instance.log('stt', 'recognition error: $_lastError');
           _listening = false;
-          // A permanent error means this microphone will not work; anything else
-          // ("no match", "speech timeout", "busy") is routine in continuous
-          // listening and must not leave the app silently deaf.
-          // Android may flag end-of-silence as permanent for this session,
-          // not the whole app. Never retry permission or language failures.
-          if (!error.permanent || recoverable(error.errorMsg)) {
-            _scheduleRestart('error ${error.errorMsg}');
+          // Android marks even transient network and audio-focus errors permanent.
+          final code = error.errorMsg;
+          if (code.startsWith('error_language_') && !_triedGenericArabic) {
+            _triedGenericArabic = true;
+            _localeId = _localeId == 'ar_SA' ? 'ar_EG' : 'ar_SA';
+            _scheduleRestart(code);
+          } else if (recoverable(code) || (!error.permanent &&
+              !code.startsWith('error_language_') && code != 'error_permission')) {
+            _scheduleRestart(code);
           } else {
             _keepAlive = false;
+            _restart?.cancel();
+            failure.value = code;
           }
         },
         onStatus: (status) {
           AppLogger.instance.log('stt', 'status: $status');
-          if (status == 'done' || status == 'notListening') {
+          if (!_keepAlive) return;
+          if (status == 'listening') {
+            _opening = false;
+            _listening = true;
+            _lastError = null;
+            _armWatchdog(_attempt);
+          } else if (status == 'done' || status == 'notListening') {
+            _watchdog?.cancel();
+            _opening = false;
             _listening = false;
             // Android's recogniser ends its session on the first pause; without a
             // restart, "always listening" would last one sentence.
@@ -110,7 +132,8 @@ class SpeechService {
         AppLogger.instance.log('stt', 'recogniser unavailable on this device');
         return false;
       }
-      _localeId = await _resolveLocale(preferred);
+      _localeId = await _resolveLocale(preferred).timeout(
+        const Duration(seconds: 2), onTimeout: () => preferred);
       _initialized = true;
       AppLogger.instance.log('stt', 'ready (locale $_localeId)');
       return true;
@@ -146,7 +169,11 @@ class SpeechService {
     }
     _restarts++;
     AppLogger.instance.log('stt', 'restart $_restarts after $reason');
-    _restart = Timer(restartDelay, () {
+    final delay = reason == 'error_too_many_requests'
+        ? const Duration(seconds: 15)
+        : reason.startsWith('error_network') || reason.startsWith('error_server')
+          ? const Duration(seconds: 3) : restartDelay;
+    _restart = Timer(delay, () {
       if (_keepAlive && !_listening) unawaited(listen());
     });
   }
@@ -175,8 +202,9 @@ class SpeechService {
         );
         return arabic.first;
       }
-      final system = await _speech.systemLocale();
-      return system?.localeId ?? preferred;
+      // Android often enumerates only installed offline languages.
+      // Never silently switch Egyptian commands to the phone's English locale.
+      return preferred;
     } on Object catch (e) {
       AppLogger.instance.log('stt', 'locale lookup failed: $e');
       return preferred;
@@ -185,32 +213,56 @@ class SpeechService {
 
   /// Opens the microphone. Safe to call repeatedly; a no-op while already listening.
   static bool recoverable(String code) => const {
+    'error_client', 'error_network', 'error_network_timeout', 'error_server',
+    'error_server_disconnected', 'error_audio_error', 'error_too_many_requests',
     'error_no_match', 'error_speech_timeout', 'error_busy', 'error_recognizer_busy',
   }.contains(code);
+
+  void _armWatchdog(int attempt) {
+    _watchdog?.cancel();
+    _watchdog = Timer(Duration(seconds: _opening ? 3 : 25), () async {
+      if (!_keepAlive || attempt != _attempt) return;
+      // A rejected listen() can complete normally with no status callback.
+      _attempt++;
+      _opening = false;
+      _listening = false;
+      try {
+        await _speech.cancel().timeout(const Duration(seconds: 1));
+      } on Object { /* still reopen after a missing platform response */ }
+      if (attempt + 1 == _attempt) _scheduleRestart('watchdog');
+    });
+  }
 
   Future<void> listen({Duration? forDuration, Duration? pauseFor}) async {
     final session = _session;
     if (!_initialized) await init();
-    if (!_available || _listening || session != _session) return;
+    if (!_available || _listening || _opening || session != _session) return;
     _restart?.cancel();
     if (!_keepAlive) {
+      failure.value = null;
+      _triedGenericArabic = false;
       _restartWindow = null;
       _restarts = 0;
     }
-    _pause = pauseFor ?? _pause;
+    _pause = pauseFor ?? (_keepAlive ? _pause : null);
     _keepAlive = true;
+    final attempt = ++_attempt;
+    _opening = true;
+    _armWatchdog(attempt);
     try {
-      _listening = true;
       await _speech.listen(
         onResult: (SpeechRecognitionResult result) {
-          if (session != _session || !_keepAlive) return;
+          if (session != _session || attempt != _attempt || !_keepAlive) return;
+          if (_listening) _armWatchdog(attempt);
           _results++;
           final text = result.recognizedWords;
           if (text.trim().isNotEmpty) {
             onResult?.call(text, result.finalResult);
           }
         },
-        onSoundLevelChange: (_) => onSpeechDetected?.call(),
+        onSoundLevelChange: (_) {
+          if (_keepAlive && attempt == _attempt) onSpeechDetected?.call();
+        },
         listenOptions: SpeechListenOptions(
           partialResults: true,
           cancelOnError: false,
@@ -221,9 +273,12 @@ class SpeechService {
           listenFor: forDuration ?? const Duration(minutes: 10),
           pauseFor: _pause,
         ),
-      );
+      ).timeout(const Duration(seconds: 4));
       AppLogger.instance.log('stt', 'listening ($_localeId)');
     } on Object catch (e) {
+      if (attempt != _attempt) return;
+      _watchdog?.cancel();
+      _opening = false;
       _listening = false;
       _lastError = '$e';
       AppLogger.instance.log('stt', 'listen failed: $e');
@@ -237,12 +292,15 @@ class SpeechService {
   /// the auto-restart a moment later.
   Future<void> stop() async {
     _session++;
+    _attempt++;
+    _watchdog?.cancel();
+    _opening = false;
     _restart?.cancel();
     _keepAlive = false;
-    if (!_available || !_listening) return;
+    if (!_available) return;
     _listening = false;
     try {
-      await _speech.stop();
+      await _speech.cancel().timeout(const Duration(seconds: 1));
     } on Object catch (e) {
       AppLogger.instance.log('stt', 'stop failed: $e');
     }
@@ -251,11 +309,14 @@ class SpeechService {
   /// Drop the current utterance without acting on it.
   Future<void> cancel() async {
     _session++;
+    _attempt++;
+    _watchdog?.cancel();
+    _opening = false;
     _restart?.cancel();
     _keepAlive = false;
     _listening = false;
     try {
-      await _speech.cancel();
+      await _speech.cancel().timeout(const Duration(seconds: 1));
     } on Object catch (e) {
       AppLogger.instance.log('stt', 'cancel failed: $e');
     }

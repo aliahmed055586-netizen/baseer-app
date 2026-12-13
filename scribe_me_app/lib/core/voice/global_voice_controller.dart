@@ -242,15 +242,17 @@ class GlobalVoiceController {
   }
 
   Future<void> toggle() async {
-    if (listening || (_started && _stt.keepAlive)) {
+    if (listening) {
       enabled = false;
       await stop();
       await _voice.announce('تم إيقاف الاستماع الدائم', force: true);
       return;
     }
+    if (_stt.keepAlive) await stop();
     enabled = true;
+    await _voice.stop();
     await start();
-    await _voice.announce(listening ? 'الاستماع الدائم مفعّل' : 'مش قادر أشغّل الميكروفون.', force: true);
+    if (!_started) await _voice.announce('مش قادر أشغّل الميكروفون.', force: true);
   }
 
   /// Called whenever the visible tab changes.
@@ -273,7 +275,7 @@ class GlobalVoiceController {
       AppLogger.instance.log('voice', 'left Go Live; the microphone never closed');
     }
     // Coming back from a state where listening was switched off entirely.
-    if (enabled && _started && !_stt.isListening) {
+    if (enabled && _started && !_stt.isListening && !_stt.keepAlive) {
       await _stt.listen();
     }
   }
@@ -316,7 +318,7 @@ class GlobalVoiceController {
       await onCapturePage!();
       return;
     }
-    final startCamera = const {'شغل الكاميرا', 'ابدا البث', 'شغل الكاميرا المباشره', 'ابدا الوصف', 'start camera'}.contains(direct);
+    final startCamera = const {'شغل الكاميرا', 'افتح الكاميرا', 'شغل الكامره', 'افتح الكامره', 'ابدا البث', 'شغل الكاميرا المباشره', 'ابدا الوصف', 'start camera'}.contains(direct);
     if (onCamera != null && (startCamera || const {'اقفل الكاميرا', 'انهي الجلسه', 'انهي البث', 'close camera'}.contains(direct))) {
       await onCamera!(startCamera);
       return;

@@ -32,6 +32,9 @@ class AzureTtsPlayer {
   bool enabled;
   bool allowDeviceFallback;
   String? lastFailure;
+  // Only real playback, never an HTTP request, should arm the echo guard.
+  void Function(bool)? playback;
+  bool realtime = false;
   AudioPlayer? _promptPlayer;
 
   Future<bool> playPrompt(BaseerPrompt prompt, bool Function() current) =>
@@ -41,25 +44,38 @@ class AzureTtsPlayer {
     if (!current()) return false;
     final player = _promptPlayer ??= AudioPlayer();
     try {
-      await player.setAsset(path).timeout(Duration(milliseconds: scene ? 550 : 3000));
+      final duration = await player.setAsset(path)
+          .timeout(Duration(milliseconds: scene ? 850 : 1800));
       if (!current()) return false;
       final speed = scene ? switch (config.pace) {
         SpeechPace.slow => 0.90,
         SpeechPace.normal => 1.0,
         SpeechPace.fast => 1.12,
       } : 1.0;
-      if (player.speed != speed) await player.setSpeed(speed);
+      if (player.speed != speed) await player.setSpeed(speed).timeout(const Duration(milliseconds: 650));
       if (!current()) return false;
-      await player.play().timeout(const Duration(seconds: 40));
+      playback?.call(true);
+      await player.play().timeout(playbackLimit(duration, speed));
+      if (!identical(_promptPlayer, player)) return false;
       if (player.processingState != ProcessingState.completed) return false;
-      await player.pause();
+      await player.pause().timeout(const Duration(milliseconds: 650));
       // Expiry forbids starting stale audio; it doesn't undo audio already
       // heard. Treating a completed clip as missed would repeat it every frame.
       return scene || current();
     } on Object {
-      if (current()) await player.stop();
+      if (current()) await _halt(player);
       return false;
     }
+  }
+
+  static Duration playbackLimit(Duration? length, double speed) =>
+      (length ?? const Duration(seconds: 20)) * (1 / speed) +
+          const Duration(seconds: 2);
+
+  Future<void> _halt(AudioPlayer player) async {
+    try {
+      await player.stop().timeout(const Duration(milliseconds: 650));
+    } on Object { /* a stalled platform stop must not block new input */ }
   }
 
   AudioPlayer? _player;
@@ -81,7 +97,7 @@ class AzureTtsPlayer {
 
   Future<(List<int>, bool)?> _fetch(String text, CancelToken token) async {
     final timer = Timer(
-      const Duration(seconds: 10),
+      Duration(milliseconds: allowDeviceFallback ? (realtime ? 1600 : 3500) : 7500),
       () => token.cancel('speech deadline'),
     );
     try {
@@ -98,7 +114,7 @@ class AzureTtsPlayer {
         options: Options(
           responseType: ResponseType.bytes,
           followRedirects: false,
-          headers: {'Cache-Control': 'no-store', if(gateway!=null) ...await gateway!.headers()},
+          headers: {'Cache-Control': 'no-store', if(gateway!=null) ...await gateway!.headers().timeout(const Duration(milliseconds: 1500))},
         ),
       );
       final bytes = response.data;
@@ -117,6 +133,9 @@ class AzureTtsPlayer {
           401 || 403 => 'اتأكد من تسجيل الدخول وجرب تاني.',
           _ => 'خدمة الصوت ما ردّتش. راجع الاتصال وجرب تاني.',
         };
+        if (allowDeviceFallback) {
+          _retryAt = DateTime.now().add(const Duration(seconds: 15));
+        }
         if (e.response?.statusCode == 429) {
           _retryAt = DateTime.now().add(const Duration(minutes: 1));
         }
@@ -161,7 +180,7 @@ class AzureTtsPlayer {
           await file.writeAsBytes(audio.$1);
           if (!active()) break;
           final player = _player ??= AudioPlayer();
-          await player
+          final duration = await player
               .setFilePath(file.path)
               .timeout(const Duration(seconds: 2));
           if (!active()) break;
@@ -174,18 +193,20 @@ class AzureTtsPlayer {
                     SpeechPace.fast => 1.18,
                   }
                 : 1.0,
-          );
+          ).timeout(const Duration(milliseconds: 650));
           if (!active()) break;
           if (done + 1 < chunks.length) next = _fetch(chunks[done + 1], token);
-          await player.play().timeout(const Duration(seconds: 65));
+          playback?.call(true);
+          await player.play().timeout(playbackLimit(duration, player.speed));
           if (!active()) break;
           if (player.processingState != ProcessingState.completed)
             throw StateError('playback interrupted');
+          playback?.call(false);
           done++;
           _played++;
           // just_audio stays in playing state at end of stream. Prevent autoplay
           // on setFilePath before checking freshness of the following chunk.
-          await player.pause();
+          await player.pause().timeout(const Duration(milliseconds: 650));
         } finally {
           try {
             await file.delete();
@@ -207,8 +228,8 @@ class AzureTtsPlayer {
     _request = null;
     try {
       await Future.wait([
-        if (_promptPlayer != null) _promptPlayer!.stop(),
-        if (_player != null) _player!.stop(),
+        if (_promptPlayer != null) _halt(_promptPlayer!),
+        if (_player != null) _halt(_player!),
       ]);
     } on Object {
       /* engine already released */

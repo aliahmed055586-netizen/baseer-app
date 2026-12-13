@@ -33,6 +33,7 @@ class TtsService {
   /// Covers both fetching and playback; late engine callbacks cannot clear it.
   final ValueNotifier<bool> speaking = ValueNotifier<bool>(false);
 
+  final audible = ValueNotifier<bool>(false);
   bool _engineReady = false;
 
   bool _muted = false;
@@ -132,7 +133,7 @@ class TtsService {
   /// can be told apart from an unwired one.
   Future<bool> init({bool force = false}) async {
     if (_engineReady && !force) return true;
-    return _binding ??= _bind().whenComplete(() {
+    return _binding ??= _bind().timeout(const Duration(seconds: 3), onTimeout: () => false).whenComplete(() {
       _binding = null;
     });
   }
@@ -273,11 +274,15 @@ class TtsService {
         id == _stopGeneration && !_muted && valid?.call() != false;
     final replace = speaking.value;
     _lastOutput = text;
+    audible.value = false;
     speaking.value = true;
     try {
       if (replace) await _silence();
       if (!current()) return false;
       final neural = _neural;
+      neural?.playback = (playing) {
+        if (id == _stopGeneration) audible.value = playing;
+      };
 
       final arabic = _locale(localeCode).startsWith('ar');
       if (arabic && neural != null) {
@@ -304,8 +309,9 @@ class TtsService {
       final chunks = EgyptianSpeechChunker.split(text, maxLength: liveScene && useCloud ? 110 : EgyptianSpeechChunker.maxChunkLength);
       var first = 0;
       if (useCloud) {
+        neural.realtime = liveScene;
         if (!neural.hasProxy && neural.gateway != null) {
-          await neural.gateway!.reconnect().timeout(const Duration(seconds: 5), onTimeout: () => false);
+          await neural.gateway!.reconnect().timeout(const Duration(milliseconds: 1200), onTimeout: () => false);
           if (!current()) return false;
         }
         if (neural.available) first = await neural.play(chunks, current);
@@ -326,10 +332,11 @@ class TtsService {
       }
       if (first >= chunks.length) return first > 0;
       if (!current()) return false;
-      final locale = await useLanguage(localeCode);
+      final locale = await useLanguage(localeCode).timeout(const Duration(seconds: 3));
       for (final chunk in chunks.skip(first)) {
         if (!current()) return false;
         AppLogger.instance.log('tts', 'speak[$locale] ($_spokenUtterances)');
+        audible.value = true;
         final result = await _tts.speak(chunk).timeout(estimateSpeech(chunk));
         if (id != _stopGeneration ||
             (result != 1 && result != true && result != null))
@@ -345,13 +352,16 @@ class TtsService {
       }
       return false;
     } finally {
-      if (id == _stopGeneration) speaking.value = false;
+      if (id == _stopGeneration) {
+        audible.value = false;
+        speaking.value = false;
+      }
     }
   }
 
   Future<void> _stopDevice() async {
     try {
-      await _tts.stop();
+      await _tts.stop().timeout(const Duration(milliseconds: 650));
     } on Object {
       /* no local engine */
     }
@@ -363,6 +373,7 @@ class TtsService {
 
   Future<void> stop() {
     ++_stopGeneration;
+    audible.value = false;
     speaking.value = false;
     return _silence();
   }

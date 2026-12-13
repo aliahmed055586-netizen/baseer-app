@@ -53,6 +53,8 @@ class TtsVoiceSelector {
       score += 10;
     }
     final name = (voice['name'] ?? '').toLowerCase();
+    // The fallback must not incur a second network wait after a cloud timeout.
+    if (name.contains('local')) score += 120;
     for (var i = 0; i < qualityHints.length; i++) {
       if (name.contains(qualityHints[i])) {
         score += qualityHints.length - i; // earlier hint = better

@@ -90,7 +90,7 @@ class Injector {
         stt: getIt<SpeechService>(),
         voice: getIt<VoiceUiService>(),
         // The controller watches TTS so it never acts on the app's own voice.
-        ttsSpeaking: getIt<TtsService>().speaking,
+        ttsSpeaking: getIt<TtsService>().audible,
       ),
     );
     getIt.registerLazySingleton<PdfRasterService>(PdfRasterService.new);

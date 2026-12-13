@@ -69,6 +69,7 @@ class _NavBarScreenState extends State<NavBarScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    getIt<SpeechService>().failure.addListener(_recognitionFailed);
     if (AppConfig.standalone) _index = 2;
     _consumeShareIntents();
     WidgetsBinding.instance.addPostFrameCallback((_) => _initVoiceNavigation());
@@ -109,7 +110,7 @@ class _NavBarScreenState extends State<NavBarScreen>
     final cloud = await showDialog<bool>(context: context, barrierDismissible: false, builder: (dialog) => PopScope(canPop: false, child: AlertDialog(
       scrollable: true,
       title: const Text('اختار صوت القراءة والوصف'),
-      content: const Text('صوت التنقّل مسجّل على الجهاز. الصوت المصري للردود المتغيّرة مختلف، وبيبعت النص المنطوق بما فيه محتوى الملفات لخدمة الصوت عبر الإنترنت، وبيستهلك من باقتك. تنبيهات الخطر الفورية بتستخدم صوت الجهاز من غير انتظار الشبكة. تقدر تغيّر اختيارك من إعدادات الصوت.'),
+      content: const Text('صوت التنقّل مسجّل على الجهاز. الصوت المصري للردود المتغيّرة مختلف، وبيبعت النص المنطوق بما فيه محتوى الملفات لخدمة الصوت عبر الإنترنت، وبيستهلك من باقتك. لو الصوت المصري اتأخر هنستخدم صوت الجهاز، وتقدر تقفل البديل من الإعدادات. تنبيهات الخطر الفورية بتستخدم صوت الجهاز من غير انتظار الشبكة. تقدر تغيّر اختيارك من إعدادات الصوت.'),
       actions: [
         FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('أوافق، استخدم الصوت المصري')),
         TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('استخدم صوت الجهاز')),
@@ -187,13 +188,26 @@ class _NavBarScreenState extends State<NavBarScreen>
     if (!mounted) return;
     await _chooseSpeech();
     if (!mounted || _background) return;
+    if (controller.enabled && !await getIt<PermissionService>().ensureMicrophone()) {
+      if (mounted && !_background) _micHelp();
+      return;
+    }
+    if (!mounted || _background) return;
     await controller.start();
     if (mounted && controller.enabled && !controller.started && !_background) _micHelp();
   }
 
+  void _recognitionFailed() {
+    if (mounted && !_background && getIt<SpeechService>().failure.value != null) _micHelp();
+  }
+
   void _micHelp() {
+    final code = getIt<SpeechService>().failure.value;
+    final hint = code?.startsWith('error_language_') == true
+        ? 'نزّل اللغة العربية في خدمة التعرّف على الكلام، وبعدها اضغط الميكروفون.'
+        : 'راجع إذن الميكروفون وخدمة التعرّف على الكلام، وبعدين اضغط الميكروفون.';
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: const Text('الميكروفون مش شغّال. راجع إذن الميكروفون وخدمة التعرّف على الكلام، وبعدين اضغط زر الميكروفون.'),
+      content: Text(hint),
       action: SnackBarAction(label: 'إعدادات الجهاز', onPressed: () => getIt<PermissionService>().openSettings()),
     ));
   }
@@ -373,6 +387,11 @@ class _NavBarScreenState extends State<NavBarScreen>
     _switchingMic = true;
     try {
       if (_assistant.value) await _assistant.stop();
+      if (!controller.listening && !await getIt<PermissionService>().ensureMicrophone()) {
+        if (mounted) _micHelp();
+        return;
+      }
+      if (!mounted || _background) return;
       await controller.toggle();
       if (mounted && controller.enabled && !controller.started) _micHelp();
       await getIt<PrefsService>().setGlobalVoice(controller.enabled);
@@ -434,6 +453,7 @@ class _NavBarScreenState extends State<NavBarScreen>
 
   @override
   void dispose() {
+    getIt<SpeechService>().failure.removeListener(_recognitionFailed);
     WidgetsBinding.instance.removeObserver(this);
     _assistant.dispose();
     _shareSub?.cancel();
