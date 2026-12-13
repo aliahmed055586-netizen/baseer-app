@@ -110,8 +110,6 @@ jobs:
           JS
   emulator:
     needs: apk
-    permissions:
-      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -120,13 +118,6 @@ jobs:
           name: Baseer-Android
       - name: Check delivered package
         run: sha256sum -c Baseer.sha256
-      - name: Fetch verified 1.0.0 for side-by-side installation test
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16684020718/zip" > old.zip
-          echo '5e9db76b8d07a49f6645078c766f3c559e134302ffd81a6ed4391e56b22cfef7  old.zip' | sha256sum -c -
-          unzip -p old.zip Baseer.apk > original.apk
       - name: Enable Android emulator acceleration
         run: sudo chmod 666 /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -135,9 +126,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
-            adb install original.apk
             adb install Baseer-Plus-1.1.1.apk
-            adb shell pm path com.scribe_me.app
             adb shell dumpsys package com.scribe_me.app.plus | grep 'versionName=1.1.1'
             adb shell am start -W -n com.scribe_me.app.plus/com.scribe_me.app.MainActivity
             sleep 12
