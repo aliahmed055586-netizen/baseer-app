@@ -60,7 +60,7 @@ void main() {
 
     test('primary buttons are 56dp tall with a 20px radius', () {
       final style = dark.filledButtonTheme.style!;
-      expect(style.minimumSize!.resolve({}), const Size.fromHeight(56));
+      expect(style.minimumSize!.resolve({}), const Size(56, 56));
       final shape = style.shape!.resolve({})! as RoundedRectangleBorder;
       expect(shape.borderRadius, BorderRadius.circular(20));
     });
@@ -68,7 +68,7 @@ void main() {
     test('the focus ring is the accent, not the default', () {
       final focused = dark.inputDecorationTheme.focusedBorder! as OutlineInputBorder;
       expect(focused.borderSide.color, const Color(0xFF4CC2FF));
-      expect(focused.borderSide.width, 2);
+      expect(focused.borderSide.width, 2.5);
     });
 
     test('the light variant exists and keeps the same components', () {

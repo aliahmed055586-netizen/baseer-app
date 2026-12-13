@@ -17,7 +17,7 @@ import 'package:scribe_me_app/core/services/chime_service.dart';
 import 'package:scribe_me_app/core/services/speech_service.dart';
 import 'package:scribe_me_app/core/services/permission_service.dart';
 import 'package:scribe_me_app/core/services/platform_bridge.dart';
-import 'package:scribe_me_app/core/services/tts_service.dart';
+import 'recording_tts.dart';
 import 'package:scribe_me_app/core/services/vision_service.dart';
 import 'package:scribe_me_app/core/services/object_search.dart';
 import 'package:scribe_me_app/core/services/frame_grabber.dart';
@@ -151,8 +151,10 @@ void main() {
   late MockBackend backend;
   late BackendResolver resolver;
   late LiveAssistRepository repo;
+  late RecordingTts tts;
 
   setUp(() async {
+    tts = RecordingTts();
     final root = _scratchRoot();
     if (!root.existsSync()) root.createSync(recursive: true);
     tempDir = Directory('${root.path}/live_assist_${DateTime.now().microsecondsSinceEpoch}')
@@ -183,7 +185,7 @@ void main() {
         // A real bridge with no plugins attached: every native call resolves to
         // "unavailable", which is exactly the phone-without-permission case.
         PlatformBridge(),
-        TtsService(),
+        tts,
         permissions,
         vision ?? VisionService(geminiKey: 'test-only'),
         frames ?? FrameGrabber(),
@@ -436,7 +438,7 @@ void main() {
       failingRepo,
       prefs,
       PlatformBridge(),
-      TtsService(),
+      tts,
       const _GrantingPermissions(),
       VisionService(),
       FrameGrabber(),
@@ -467,15 +469,12 @@ void main() {
     expect(cubit.state.walkingMode, isTrue);
     // The user is not looking at the screen: the mode must announce itself, in
     // Arabic, through the same speech path as the narration.
-    final onLines = AppLogger.instance.lines.where((line) => line.contains('speak[')).toList();
-    expect(onLines, isNotEmpty);
-    expect(onLines.last, contains('speak[ar'));
+    expect(tts.arabic.single, contains('شغلتلك وضع المشي'));
 
     await cubit.toggleWalkingMode();
     await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(cubit.state.walkingMode, isFalse);
-    expect(AppLogger.instance.lines.where((line) => line.contains('speak[ar')).length,
-        greaterThan(onLines.length));
+    expect(tts.arabic.last, contains('وقفت وضع المشي'));
   });
 
   test('Walking Mode survives a session and does not disturb the session state',

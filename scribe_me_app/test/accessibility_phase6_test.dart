@@ -80,8 +80,6 @@ void main() {
   testWidgets(
     'one actionable semantic node per control, including RTL at 200%',
     (tester) async {
-      final semantics = tester.ensureSemantics();
-      addTearDown(semantics.dispose);
       var taps = 0;
       await tester.pumpWidget(
         MaterialApp(

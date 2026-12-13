@@ -12,7 +12,7 @@ import 'package:scribe_me_app/core/services/frame_grabber.dart';
 import 'package:scribe_me_app/core/services/permission_service.dart';
 import 'package:scribe_me_app/core/services/platform_bridge.dart';
 import 'package:scribe_me_app/core/services/speech_service.dart';
-import 'package:scribe_me_app/core/services/tts_service.dart';
+import 'recording_tts.dart';
 import 'package:scribe_me_app/core/services/vision_service.dart';
 import 'package:scribe_me_app/core/services/voice_intent.dart';
 import 'package:scribe_me_app/core/storage/hive_service.dart';
@@ -232,8 +232,10 @@ void main() {
     late HiveService hive;
     late MockBackend backend;
     late LiveAssistRepository repo;
+    late RecordingTts tts;
 
     setUp(() async {
+      tts = RecordingTts();
       final root = _scratchRoot();
       if (!root.existsSync()) root.createSync(recursive: true);
       tempDir = Directory('${root.path}/barge_in_${DateTime.now().microsecondsSinceEpoch}')
@@ -261,7 +263,7 @@ void main() {
           repo,
           prefs,
           PlatformBridge(),
-          TtsService(),
+          tts,
           const _Granting(),
           VisionService(geminiKey: 'test-only'),
           FrameGrabber()..attach(() async => null),
@@ -322,7 +324,8 @@ void main() {
 
       final lines = AppLogger.instance.lines.join('\n');
       expect(lines, contains('question without a frame'), reason: lines);
-      expect(lines, contains('speak[ar'), reason: 'the failure must be spoken in Arabic');
+      await Future<void>.delayed(Duration.zero);
+      expect(tts.arabic, contains('مش شايف دلوقتي. اتأكد من الكاميرا.'));
 
       await cubit.endSession();
     });
@@ -338,7 +341,8 @@ void main() {
       expect(lines, contains('spoken intent=readText'), reason: lines);
       // OCR cannot be faked by the on-device labeller, so with no frame it must
       // report that nothing was read rather than describing the scene.
-      expect(lines, contains('speak[ar'), reason: lines);
+      await Future<void>.delayed(Duration.zero);
+      expect(tts.arabic, contains('مش شايف دلوقتي. اتأكد من الكاميرا.'));
 
       await cubit.endSession();
     });
@@ -352,7 +356,8 @@ void main() {
 
       final lines = AppLogger.instance.lines.join('\n');
       expect(lines, contains('spoken intent=explain'), reason: lines);
-      expect(lines, contains('speak[ar'), reason: lines);
+      await Future<void>.delayed(Duration.zero);
+      expect(tts.arabic, contains('مش شايف دلوقتي. اتأكد من الكاميرا.'));
 
       await cubit.endSession();
     });

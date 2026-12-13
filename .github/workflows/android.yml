@@ -31,7 +31,7 @@ jobs:
         run: |
           set -o pipefail
           flutter build apk --release 2>&1 | tee /tmp/compile.log || {
-            tail -120 /tmp/compile.log | python3 ../.github/report.py
+            grep -v "^\[=" /tmp/compile.log | tail -120 | python3 ../.github/report.py
             exit 1
           }
       - name: Verify Android package
@@ -89,3 +89,13 @@ jobs:
       - name: Require passing tests and analysis
         if: steps.analyze.outcome != 'success' || steps.tests.outcome != 'success'
         run: exit 1
+  gateway-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check deployed gateway health and anonymous access
+        run: |
+          root=https://baseer-api-ali-2986.vercel.app/api
+          curl --max-time 20 -fsS "$root/health" | jq -e '.service == "baseer-api" and .version == 2'
+          code=$(curl --max-time 20 -sS -o /dev/null -w '%{http_code}' "$root/status")
+          test "$code" = 401
