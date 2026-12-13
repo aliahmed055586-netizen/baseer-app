@@ -118,7 +118,7 @@ class _LoginViewState extends State<_LoginView> {
                 )),
                 const SizedBox(height: AppSpacing.md),
                 Text(
-                  AppConfig.plusPreview ? 'Baseer  •  1.3.0' : 'welcome_scribeme'.tr(),
+                  AppConfig.plusPreview ? AppConfig.previewTitle : 'welcome_scribeme'.tr(),
                   textAlign: TextAlign.center,
                   style: AppTypography.display.copyWith(
                     color: AppColors.textHiOf(context),

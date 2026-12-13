@@ -381,6 +381,38 @@ class _NavBarScreenState extends State<NavBarScreen>
     }
   }
 
+  // A recovery gesture must never double as a message confirmation or
+  // interrupt the assistant's protected read-back / pending command.
+  Future<void> _retryMic() async {
+    final controller = getIt<GlobalVoiceController>();
+    if (_switchingMic || controller.conversationActive || _assistant.value) return;
+    _switchingMic = true;
+    try {
+      if (!await getIt<PermissionService>().ensureMicrophone()) {
+        if (mounted && !_background) _micHelp();
+        return;
+      }
+      if (!mounted || _background || _assistant.value) return;
+      await Future.wait([controller.stop(), getIt<VoiceUiService>().stop()]);
+      if (!mounted || _background || _assistant.value) return;
+      controller.enabled = true;
+      await controller.start();
+      if (!mounted || _background) return;
+      if (!controller.started) {
+        _micHelp();
+        return;
+      }
+      await getIt<PrefsService>().setGlobalVoice(true);
+      if (!mounted || _background) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        duration: Duration(seconds: 3),
+        content: Text('لما علامة الميكروفون تفتح، قول: يا بصير، افتح الكاميرا.'),
+      ));
+    } finally {
+      _switchingMic = false;
+    }
+  }
+
   Future<void> _toggleListening() async {
     final controller = getIt<GlobalVoiceController>();
     if (_switchingMic || controller.conversationActive) return;
@@ -494,7 +526,7 @@ class _NavBarScreenState extends State<NavBarScreen>
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                AppConfig.plusPreview && _index == 0 ? 'Baseer  •  1.3.0' : tabTitle,
+                AppConfig.plusPreview && _index == 0 ? AppConfig.previewTitle : tabTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppTypography.section.copyWith(
@@ -515,9 +547,12 @@ class _NavBarScreenState extends State<NavBarScreen>
               excludeSemantics: true,
               toggled: active,
               label: 'mic_toggle'.tr(),
+              hint: 'اضغط مطوّلًا لإعادة تشغيل الميكروفون',
+              onLongPress: _retryMic,
               onTap: _toggleListening,
               child: IconButton.filledTonal(
-                tooltip: 'mic_toggle'.tr(),
+                tooltip: 'ضغطة للتبديل، وضغطة مطوّلة لإعادة الاستماع',
+                onLongPress: _retryMic,
                 iconSize: 28,
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                 icon: Icon(active ? Icons.mic : Icons.mic_off_outlined),

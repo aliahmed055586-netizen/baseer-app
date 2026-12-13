@@ -103,6 +103,7 @@ class SpeechService {
             _scheduleRestart(code);
           } else if (recoverable(code) || (!error.permanent &&
               !code.startsWith('error_language_') && code != 'error_permission')) {
+            _restart?.cancel();
             _scheduleRestart(code);
           } else {
             _keepAlive = false;
