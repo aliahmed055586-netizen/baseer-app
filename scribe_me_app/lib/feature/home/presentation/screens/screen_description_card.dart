@@ -15,7 +15,9 @@ class ScreenDescriptionCard extends StatefulWidget {
   State<ScreenDescriptionCard> createState() => _ScreenDescriptionCardState();
 }
 
-class _ScreenDescriptionCardState extends State<ScreenDescriptionCard> {
+class _ScreenDescriptionCardState extends State<ScreenDescriptionCard> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   late final ScreenDescription session;
   bool configuring = false;
   @override
@@ -63,7 +65,9 @@ class _ScreenDescriptionCardState extends State<ScreenDescriptionCard> {
   }
 
   @override
-  Widget build(BuildContext context) => BlocListener<SessionCubit, SessionState>(
+  Widget build(BuildContext context) {
+    super.build(context);
+    return BlocListener<SessionCubit, SessionState>(
     listener: (_, account) {
       if (!account.isAuthenticated && session.value != ScreenSession.off) unawaited(session.stop());
     },
@@ -85,4 +89,5 @@ class _ScreenDescriptionCardState extends State<ScreenDescriptionCard> {
       ]));
     }),
   );
+  }
 }

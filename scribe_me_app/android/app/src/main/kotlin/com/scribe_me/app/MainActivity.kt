@@ -77,6 +77,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onStart() {
         super.onStart()
         ScreenCaptureService.hostVisible = true
+        if (ScreenCaptureService.isRunning) ScreenCaptureService.channel?.invokeMethod("hostVisible", null)
     }
     override fun onStop() {
         ScreenCaptureService.hostVisible = false

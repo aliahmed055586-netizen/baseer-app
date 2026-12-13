@@ -37,6 +37,10 @@ class ScreenDescription extends ValueNotifier<ScreenSession> {
   @visibleForTesting
   Future<Object?> handle(MethodCall call) async {
     if (_disposed) return false;
+    if (call.method == 'hostVisible') {
+      _cancelFrame();
+      return null;
+    }
     if (call.method == 'ended') {
       _end(call.arguments == true);
       return null;
@@ -74,12 +78,16 @@ class ScreenDescription extends ValueNotifier<ScreenSession> {
     }
   }
 
-  void _end(bool error) {
-    if (_disposed) return;
+  void _cancelFrame() {
     _request?.cancel();
     _request = null;
     if (_speaking) unawaited(voice.stop());
     _speaking = false;
+  }
+
+  void _end(bool error) {
+    if (_disposed) return;
+    _cancelFrame();
     failed = error;
     value = ScreenSession.off;
   }

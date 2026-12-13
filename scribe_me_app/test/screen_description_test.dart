@@ -64,6 +64,17 @@ void main() {
     expect(await pending, false);
     expect(voice.arabic, isEmpty);
   });
+  test('returning to Baseer rejects the old frame without renewing consent', () async {
+    await session.request(automatic: false);
+    await session.handle(const MethodCall('started', false));
+    final pending = session.handle(frame);
+    await session.handle(const MethodCall('hostVisible'));
+    expect(vision.active?.isCancelled, true);
+    vision.reply.complete(const VisionDescription(source: VisionSource.remote, text: 'وصف قديم'));
+    expect(await pending, false);
+    expect(session.value, ScreenSession.manual);
+    expect(voice.arabic, isEmpty);
+  });
   test('does not speak private screen sentinel', () async {
     await session.request(automatic: true);
     await session.handle(const MethodCall('started', true));

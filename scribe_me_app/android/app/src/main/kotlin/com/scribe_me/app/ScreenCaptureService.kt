@@ -61,6 +61,8 @@ class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
+    private var width = 1
+    private var height = 1
     private var closed = false
     private var busy = false
     private var automatic = false
@@ -114,13 +116,11 @@ class ScreenCaptureService : Service() {
                 ContextCompat.RECEIVER_NOT_EXPORTED)
             val metrics = resources.displayMetrics
             val scale = minOf(1.0, 1280.0 / max(metrics.widthPixels, metrics.heightPixels))
-            val width = (metrics.widthPixels * scale).toInt().coerceAtLeast(1)
-            val height = (metrics.heightPixels * scale).toInt().coerceAtLeast(1)
-            val frames = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
-            reader = frames
+            width = (metrics.widthPixels * scale).toInt().coerceAtLeast(1)
+            height = (metrics.heightPixels * scale).toInt().coerceAtLeast(1)
             display = checkNotNull(session.createVirtualDisplay("Baseer", width, height,
                 metrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                frames.surface, null, main))
+                null, null, main))
             channel?.invokeMethod("started", automatic)
             main.postDelayed({ finishSession() }, 10 * 60_000L)
             main.postDelayed(object : Runnable {
@@ -140,8 +140,39 @@ class ScreenCaptureService : Service() {
     private fun capture(manual: Boolean) {
         if (!allowed()) { finishSession(); return }
         if (hostVisible || busy) { status(defaultText()); return }
-        val frames = reader ?: return
+        // Keep the projection surface detached between requests. Otherwise the
+        // buffer queue can fill with old frames (including the consent UI).
+        // Reuse the one virtual display permitted by the projection token.
         busy = true
+        try {
+            val frames = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            reader = frames
+            frames.setOnImageAvailableListener({ source ->
+                if (closed || source !== reader) return@setOnImageAvailableListener
+                source.setOnImageAvailableListener(null, null)
+                reader = null
+                runCatching { display?.surface = null }
+                if (!allowed() || hostVisible) {
+                    source.close()
+                    busy = false
+                    return@setOnImageAvailableListener
+                }
+                encode(source, manual)
+            }, main)
+            display?.surface = frames.surface
+            main.postDelayed({
+                if (reader === frames) {
+                    reader = null
+                    runCatching { display?.surface = null }
+                    frames.close()
+                    busy = false
+                    if (manual) status("الشاشة مش متاحة للوصف.")
+                }
+            }, 2000)
+        } catch (_: Exception) { finishSession(true) }
+    }
+
+    private fun encode(frames: ImageReader, manual: Boolean) {
         val baseline = previous
         worker.execute {
             val result = runCatching {
@@ -169,6 +200,7 @@ class ScreenCaptureService : Service() {
                     } finally { bitmap.recycle() }
                 }
             }.getOrNull()
+            frames.close()
             main.post {
                 if (!allowed()) { finishSession(); return@post }
                 if (result == null || hostVisible) {
@@ -219,7 +251,7 @@ class ScreenCaptureService : Service() {
         runCatching { display?.release() }
         runCatching { projection?.unregisterCallback(callback); projection?.stop() }
         projection = null
-        worker.shutdownNow()
+        worker.shutdown()
         reader?.close()
         previous = null
         if (instance === this) {
