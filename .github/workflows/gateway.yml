@@ -1,0 +1,24 @@
+name: Production gateway
+on:
+  push:
+    branches: [arena/c7d0beca-baseer-app]
+    paths: ['.github/workflows/gateway.yml','baseer-api/api/**']
+permissions: {}
+jobs:
+  gateway-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check deployed gateway health and anonymous access
+        run: |
+          node <<'JS'
+          const base = 'https://baseer-api.vercel.app/api/';
+          (async () => {
+            const request = path => fetch(base + path, {signal: AbortSignal.timeout(20000), redirect: 'manual'});
+            const health = await request('health');
+            const status = await request('status');
+            const data = await health.json().catch(() => ({}));
+            console.log(`::notice::Health ${health.status}; version ${Number(data?.version)}; anonymous status ${status.status}`);
+            if (!health.ok || data?.service !== 'baseer-api' || data.version !== 2 || status.status !== 401) process.exitCode = 1;
+          })().catch(e => {console.log(`::error::Gateway connection: ${e.cause?.code || e.name}`); process.exitCode = 1;});
+          JS
