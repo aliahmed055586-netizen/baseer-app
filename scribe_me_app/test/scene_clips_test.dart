@@ -34,7 +34,7 @@ void main() {
     for (final text in SceneClips.messages.keys) {
       paths.add(SceneClips.asset(text)!);
     }
-    expect(paths, hasLength(130));
+    expect(paths, hasLength(490));
     for (final path in paths) {
       expect(File(path).lengthSync(), greaterThan(1000), reason: path);
     }
@@ -44,7 +44,7 @@ void main() {
   });
   test('never discard uncertainty, movement, multiplicity, danger or negation', () {
     for (final line in ['مفيش كرسي قدامك', 'ممكن يكون فيه شخص في الصورة.',
-      'على يمينك باب مفتوح', 'قدامك سلم نازل', 'قدامك كرسي وباب',
+      'على يمينك باب نص مفتوح', 'قدامك سلم نازل مكسور', 'قدامك كرسي وباب',
       'قدامك كرسي؟', 'عربية جاية من يمينك', 'مش واضح', 'احترس، قدامك حفرة']) {
       expect(SceneClips.asset(line), isNull, reason: line);
     }

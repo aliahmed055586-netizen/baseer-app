@@ -1,6 +1,8 @@
 package com.scribe_me.app
 
 import android.Manifest
+import android.media.projection.MediaProjectionManager
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -61,6 +63,25 @@ class MainActivity : FlutterFragmentActivity() {
     private var noiseSuppressor: NoiseSuppressor? = null
 
     private val scoRouter: LegacyBluetoothScoRouter by lazy { LegacyBluetoothScoRouter(this) }
+
+    private var pendingProjection: Boolean? = null
+    private val projectionRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { response ->
+        val automatic = pendingProjection ?: return@registerForActivityResult
+        pendingProjection = null
+        val data = response.data
+        if (response.resultCode == RESULT_OK && data != null) {
+            ScreenCaptureService.start(this, data, automatic)
+        } else ScreenCaptureService.channel?.invokeMethod("ended", false)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ScreenCaptureService.hostVisible = true
+    }
+    override fun onStop() {
+        ScreenCaptureService.hostVisible = false
+        super.onStop()
+    }
 
     private var pendingCameraResult: MethodChannel.Result? = null
 
@@ -205,10 +226,23 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        MethodChannel(messenger, CHANNEL_SCREEN).setMethodCallHandler { call, result ->
+        MethodChannel(messenger, CHANNEL_SCREEN).also { ScreenCaptureService.channel = it }.setMethodCallHandler { call, result ->
             when (call.method) {
-                "startService" -> result.success(ScreenCaptureService.start(this))
+                "requestProjection" -> {
+                    if (pendingProjection != null || ScreenCaptureService.isRunning || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                        result.success(false)
+                    } else try {
+                        pendingProjection = call.argument<Boolean>("automatic") == true
+                        projectionRequest.launch(checkNotNull(getSystemService(MediaProjectionManager::class.java)).createScreenCaptureIntent())
+                        result.success(true)
+                    } catch (_: Exception) {
+                        pendingProjection = null
+                        result.success(false)
+                    }
+                }
+                "startService" -> result.success(false)
                 "stopService" -> {
+                    pendingProjection = null
                     ScreenCaptureService.stop(this)
                     result.success(true)
                 }
@@ -378,6 +412,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        pendingProjection = null
+        ScreenCaptureService.stop(this)
+        ScreenCaptureService.channel = null
         previewProcessor?.dispose()
         liveOutput?.dispose()
         scoRouter.unregister()

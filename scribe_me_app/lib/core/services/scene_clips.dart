@@ -8,6 +8,16 @@ class SceneClips {
     'شخص', 'عربية', 'موتوسيكل', 'عجلة', 'أتوبيس', 'شجرة',
     'موبايل', 'لابتوب', 'كتاب', 'شنطة', 'كوباية', 'إزازة',
     'شباك', 'شاشة', 'تليفزيون', 'قطة', 'كلب', 'صندوق',
+    'تلاجة', 'بوتاجاز', 'حوض', 'غسالة', 'مروحة', 'تكييف', 'سخان', 'ميكروويف', 'فرن',
+    'طبق', 'معلقة', 'شوكة', 'حلة', 'صينية', 'براد', 'علبة', 'كيس', 'فنجان',
+    'قلم', 'ورقة', 'كشكول', 'مسطرة', 'نضارة', 'ساعة', 'محفظة', 'مفتاح', 'ريموت',
+    'تابلت', 'كمبيوتر', 'سماعة', 'شاحن', 'كابل', 'ماوس', 'كيبورد', 'طابعة', 'كاميرا',
+    'سجادة', 'ستارة', 'مخدة', 'بطانية', 'مراية', 'رف', 'لمبة', 'نجفة', 'لوحة',
+    'شارع', 'محل', 'مبنى', 'سور', 'بوابة', 'لافتة', 'إشارة مرور', 'كوبري', 'ميدان',
+    'تاكسي', 'ميكروباص', 'توك توك', 'شاحنة', 'قطار', 'مترو', 'محطة', 'موقف', 'عربية أطفال',
+    'سور حديد', 'حجر', 'حاجز', 'مطب', 'سلمة', 'سلم نازل', 'سلم طالع', 'باب مفتوح', 'باب مقفول',
+    'تيشيرت', 'قميص', 'بنطلون', 'جاكيت', 'فستان', 'طرحة', 'كوتشي', 'جزمة', 'شبشب',
+    'أسانسير', 'مدخل', 'مخرج', 'ممر', 'مقبض', 'درج', 'سبورة', 'كرسي متحرك', 'سلة مهملات',
   ];
   static const _directions = {
     'ahead': ['قدامك', 'قصادك', 'أمامك'],
@@ -31,22 +41,36 @@ class SceneClips {
       .replaceAll(RegExp('[أإآ]'), 'ا').replaceAll('ة', 'ه')
       .replaceAll(RegExp(r'\s+'), ' ').replaceFirst(RegExp(r'\.$'), '');
 
-  static final _index = <String,String>{
+  static final _direct = <String,String>{
     for (final entry in messages.entries) _key(entry.key): entry.value,
-    for (final (id, noun) in objects.indexed) ...{
-      for (final phrase in [noun, 'فيه $noun', 'ظاهر في الصورة: $noun'])
-        _key(phrase): '$id',
-      for (final direction in _directions.entries)
-        for (final side in direction.value)
-          for (final phrase in ['$side $noun', '$noun $side', 'فيه $noun $side', '$side فيه $noun'])
-            _key(phrase): '${direction.key}_$id',
-    },
+    for (final (id, noun) in objects.indexed) _key(noun): '$id',
+  };
+  static final _sides = {
+    for (final entry in _directions.entries)
+      for (final side in entry.value) _key(side): entry.key,
   };
 
-  // Whole sentences only. Do not strip negations, uncertainty, question marks,
-  // additional hazards or qualifiers like "سلم نازل" to force an audio hit.
+  // Whole sentences only. Preserve negative statements, questions, qualifiers
+  // and multiple hazards instead of matching just one word inside a sentence.
   static String? asset(String text) {
-    final id = _index[_key(text)];
-    return id == null ? null : 'assets/audio/scene_$id.mp3';
+    final key = _key(text);
+    final exact = _direct[key];
+    if (exact != null) return 'assets/audio/scene_$exact.mp3';
+    final phrase = key.replaceFirst(RegExp(r'^(?:فيه |ظاهر في الصوره: )'), '');
+    for (final side in _sides.entries) {
+      final label = side.key;
+      String? noun;
+      if (phrase.startsWith('$label ')) {
+        noun = phrase.substring(label.length + 1).replaceFirst(RegExp(r'^فيه '), '');
+      } else if (phrase.endsWith(' $label')) {
+        noun = phrase.substring(0, phrase.length - label.length - 1);
+      }
+      final id = _direct[noun];
+      if (id != null && int.tryParse(id) != null) {
+        return 'assets/audio/scene_${side.value}_$id.mp3';
+      }
+    }
+    final id = _direct[phrase];
+    return id != null && int.tryParse(id) != null ? 'assets/audio/scene_$id.mp3' : null;
   }
 }

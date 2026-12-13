@@ -284,6 +284,7 @@ class TtsService {
         final path = liveScene ? SceneClips.asset(text) : null;
         if (path != null) {
           if (await neural.playAsset(path, current, scene: true)) {
+            if (id != _stopGeneration) return false;
             _spokenUtterances++;
             return true;
           }

@@ -53,7 +53,9 @@ class AzureTtsPlayer {
       await player.play().timeout(const Duration(seconds: 40));
       if (player.processingState != ProcessingState.completed) return false;
       await player.pause();
-      return current();
+      // Expiry forbids starting stale audio; it doesn't undo audio already
+      // heard. Treating a completed clip as missed would repeat it every frame.
+      return scene || current();
     } on Object {
       if (current()) await player.stop();
       return false;

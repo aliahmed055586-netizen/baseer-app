@@ -15,6 +15,7 @@ import '../../../auth/presentation/cubit/session_cubit.dart';
 import '../cubit/scan_cubit.dart';
 import '../../../profile/presentation/widgets/egyptian_voice_settings_card.dart';
 import 'chat_screen.dart';
+import 'screen_description_card.dart';
 import 'file_history_screen.dart';
 
 /// Home = the assistive hub: load a document, read it aloud, jump to the reader,
@@ -120,6 +121,10 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: AppSpacing.md),
             if (AppConfig.localMedia) ...[
               _actions(),
+              if (AppConfig.accounts) ...[
+                const SizedBox(height: 12),
+                const ScreenDescriptionCard(),
+              ],
               const SizedBox(height: 12),
               Wrap(alignment: WrapAlignment.spaceBetween, children: [
                 TextButton.icon(
