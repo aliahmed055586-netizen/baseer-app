@@ -18,7 +18,7 @@ jobs:
             const health = await request('health');
             const status = await request('status');
             const data = await health.json().catch(() => ({}));
-            console.log(`::notice::Health ${health.status}; version ${Number(data?.version)}; anonymous status ${status.status}`);
-            if (!health.ok || data?.service !== 'baseer-api' || data.version !== 2 || status.status !== 401) process.exitCode = 1;
+            console.log(`::notice::Health ${health.status}; version ${Number(data?.version)}; speech ${Number(data?.speechRevision)}; anonymous status ${status.status}`);
+            if (!health.ok || data?.service !== 'baseer-api' || data.version !== 2 || data.speechRevision !== 3 || status.status !== 401) process.exitCode = 1;
           })().catch(e => {console.log(`::error::Gateway connection: ${e.cause?.code || e.name}`); process.exitCode = 1;});
           JS
