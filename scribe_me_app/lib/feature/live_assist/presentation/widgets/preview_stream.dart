@@ -127,7 +127,7 @@ class PreviewStream {
     };
     if (request != null && !_encoding) {
       _encoding = true;
-      unawaited(_encode({...args, 'detail': _detail}, request, _epoch, now));
+      unawaited(_encode({...args, 'detail': _detail, 'walking': monitoring()}, request, _epoch, now));
     } else if (detect) {
       _lastDetection = now;
       _detecting = true;

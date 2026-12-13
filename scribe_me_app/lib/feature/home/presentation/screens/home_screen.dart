@@ -13,6 +13,7 @@ import '../../../../core/theme/baseer_graphics.dart';
 import '../../../../core/widgets/app_widgets.dart';
 import '../../../auth/presentation/cubit/session_cubit.dart';
 import '../cubit/scan_cubit.dart';
+import '../../../profile/presentation/widgets/egyptian_voice_settings_card.dart';
 import 'chat_screen.dart';
 import 'file_history_screen.dart';
 
@@ -22,7 +23,8 @@ import 'file_history_screen.dart';
 /// The order is the order a blind user needs it: what the app is, what it can do
 /// in one tap, what is loaded right now, then what was loaded before.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.startWalking});
+  final Future<void> Function()? startWalking;
 
   static const String route = '/navBar';
 
@@ -116,6 +118,18 @@ class _HomeScreenState extends State<HomeScreen> {
               _readerWorkstation(state),
             ] else _heroCard(),
             const SizedBox(height: AppSpacing.md),
+            if (AppConfig.localMedia) ...[
+              _actions(),
+              const SizedBox(height: 12),
+              Wrap(alignment: WrapAlignment.spaceBetween, children: [
+                TextButton.icon(
+                  onPressed: () => BaseerBottomSheet.show<void>(context,
+                    title: 'voice_studio'.tr(), children: const [EgyptianVoiceSettingsCard()]),
+                  icon: const Icon(Icons.graphic_eq_rounded), label: Text('voice_studio'.tr())),
+                TextButton.icon(onPressed: _showHowToUse,
+                  icon: const Icon(Icons.help_outline_rounded), label: Text('how_to_use'.tr())),
+              ]),
+            ] else ...[
             BaseerSectionHeader(
               title: 'scan_file'.tr(),
               subtitle: 'smart_scan_subtitle'.tr(),
@@ -179,6 +193,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
 
+            ],
             if (state.uploading || state.phase == ScanPhase.processing) ...[
               const SizedBox(height: AppSpacing.md),
               BaseerCard(
@@ -242,20 +257,66 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// Welcome plus what Baseer can do by voice, so the first thing a user hears on
-  /// this screen is the capability list rather than a quota number.
-  Widget _heroCard() => BaseerCard(
-    gradient:AppColors.brandGradientSoft,
-    borderColor:const Color(0xFF36577E),
-    padding:const EdgeInsets.all(20),
-    child: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Semantics(header:true,child:Text('home_intro'.tr(),style:AppTypography.title.copyWith(color:Colors.white))),
-      const SizedBox(height:8),
-      Text('home_hero_subtitle'.tr(),style:AppTypography.body.copyWith(color:const Color(0xFFDAE6FD))),
-      const SizedBox(height:16),
-      Row(children:[const Icon(Icons.graphic_eq,color:AppColors.cyan),const SizedBox(width:10),
-        Expanded(child:Text('voice_examples'.tr(),style:AppTypography.label.copyWith(color:AppColors.ice)))])
-    ]));
+  Widget _heroCard() => ClipRRect(
+    borderRadius: BorderRadius.circular(30),
+    child: ColoredBox(color: const Color(0xFF180F22), child: Column(children: [
+      SizedBox(height: 150, width: double.infinity, child: Image.asset(
+        'assets/images/sight.jpg', fit: BoxFit.contain, excludeFromSemantics: true)),
+      Padding(padding: const EdgeInsets.fromLTRB(18, 0, 18, 20), child: Column(children: [
+        Semantics(header:true, child: Text('home_intro'.tr(), textAlign: TextAlign.center,
+          style: AppTypography.title.copyWith(color: Colors.white))),
+        const SizedBox(height: 4),
+        Text('voice_examples'.tr(), textAlign: TextAlign.center,
+          style: AppTypography.bodySmall.copyWith(color: AppColors.ice)),
+      ])),
+    ])),
+  );
+
+  Widget _actions() {
+    final scan = context.read<ScanCubit>();
+    final cards = <Widget>[
+      if (widget.startWalking != null)
+        _action('walking_mode', 'walk_start', Icons.directions_walk_rounded,
+          AppColors.emerald, widget.startWalking!),
+      _action('capture_photo','guided_camera',Icons.photo_camera_rounded,
+        AppColors.cyan, () => scan.captureDocumentPage(fromCamera:true)),
+      _action('book_open','book_limits',Icons.auto_stories_rounded,
+        const Color(0xFFFFB8D7), () => scan.pickAndUpload(ScannedFileType.pdf)),
+      _action('scan_image_ocr','from_gallery',Icons.collections_rounded,
+        const Color(0xFFFFD092), () => scan.captureDocumentPage(fromCamera:false)),
+    ];
+    return LayoutBuilder(builder:(context,box){
+      final two = box.maxWidth >= 320 && MediaQuery.textScalerOf(context).scale(16) <= 21;
+      return Column(children:[
+        for (int i=0; i<cards.length; i+=two?2:1)
+          Padding(padding: EdgeInsets.only(top:i==0?0:12),child:IntrinsicHeight(child:Row(
+            crossAxisAlignment:CrossAxisAlignment.stretch, children:[
+              Expanded(child:cards[i]),
+              if(two && i+1<cards.length)...[const SizedBox(width:12),Expanded(child:cards[i+1])],
+            ]))),
+      ]);
+    });
+  }
+
+  Widget _action(String title, String detail, IconData icon, Color face, VoidCallback tap) {
+    final label = title.tr();
+    final hint = detail.tr();
+    return Semantics(button:true, container:true, excludeSemantics:true,
+      label:label, hint:hint, onTap:tap,
+      child: Material(color: face, borderRadius: BorderRadius.circular(26),
+        clipBehavior: Clip.antiAlias, child: InkWell(onTap:tap,
+          child: Padding(padding: const EdgeInsets.all(16), child: Column(
+            crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+                Icon(icon,size:34,color:AppColors.bg),
+                const CircleAvatar(radius:16,backgroundColor:Color(0x33FFFFFF),
+                  child:Icon(Icons.arrow_forward_rounded,size:20,color:AppColors.bg)),
+              ]),
+              const SizedBox(height:16),
+              Text(label,style:AppTypography.section.copyWith(color:AppColors.bg)),
+              Text(hint,style:AppTypography.bodySmall.copyWith(color:AppColors.surfaceHigh)),
+            ]))))));
+  }
 
   Widget _compactTile({
     required String title,

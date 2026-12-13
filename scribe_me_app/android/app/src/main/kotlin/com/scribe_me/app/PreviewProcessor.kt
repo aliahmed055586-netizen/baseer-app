@@ -42,12 +42,13 @@ internal class PreviewProcessor(messenger: BinaryMessenger) {
                     try {
                         val detect = call.method == "detect"
                         val detail = call.argument<Boolean>("detail") == true
+                        val walking = call.argument<Boolean>("walking") == true
                         val planes = call.argument<List<Map<String, Any>>>("planes")!!.map {
                             PreviewPixels.Plane(it["bytes"] as ByteArray, it["row"] as Int, it["stride"] as Int)
                         }
                         val frame = PreviewPixels.pack(call.argument<Int>("width")!!,
                             call.argument<Int>("height")!!, planes, call.argument<Int>("rotation")!!,
-                            if (detect) 480 else if (detail) 1280 else 768)
+                            if (detect) 480 else if (detail) 1280 else if (walking) 512 else 640)
                         if (detect) {
                             main.post {
                                 if (tracker !== track) result.success(false)
@@ -57,7 +58,7 @@ internal class PreviewProcessor(messenger: BinaryMessenger) {
                             val image = YuvImage(frame.bytes, ImageFormat.NV21, frame.width, frame.height, null)
                             val stream = ByteArrayOutputStream()
                             check(image.compressToJpeg(Rect(0, 0, frame.width, frame.height),
-                                if (detail) 90 else 78, stream))
+                                if (detail) 90 else if (walking) 70 else 76, stream))
                             val bytes = stream.toByteArray()
                             main.post { result.success(if (epoch.get() == id) bytes else null) }
                         }

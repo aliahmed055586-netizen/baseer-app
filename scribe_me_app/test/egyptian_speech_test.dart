@@ -1,8 +1,14 @@
+import 'package:scribe_me_app/core/services/tts_voice_selector.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scribe_me_app/core/services/egyptian_speech_chunker.dart';
 import 'package:scribe_me_app/core/services/egyptian_speech_config.dart';
 
 void main() {
+  test('installed Egyptian dialect wins over a different listed voice', () {
+    final choice = TtsVoiceSelector.pick([{'locale':'ar-SA','name':'network'}], ['ar_EG']);
+    expect(choice?.localeId, 'ar-eg');
+    expect(choice?.voice, isNull);
+  });
   group('EgyptianSpeechChunker', () {
     test('empty text yields no chunks', () {
       expect(EgyptianSpeechChunker.split('   '), isEmpty);

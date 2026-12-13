@@ -58,7 +58,9 @@ class LiveAssistScreen extends StatelessWidget {
         // voice command ("شغّل وضع المشي") reach it from anywhere.
         getIt<LiveAssistBridge>().attach(
           walkingMode: (enabled) async {
-            if (cubit.state.walkingMode != enabled) {
+            if (enabled && cubit.state.walkingMode && cubit.state.narrationPaused) {
+              await cubit.resumeNarration();
+            } else if (cubit.state.walkingMode != enabled) {
               await cubit.toggleWalkingMode();
             }
           },
@@ -109,7 +111,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
       if (!prefs.liveAssistOnboardingShown && mounted) {
         await prefs.markLiveAssistOnboarding();
         getIt<AnalyticsService>().track(AnalyticsService.liveAssistOnboardingShown);
-        if (mounted && TickerMode.of(context)) _showOnboarding();
+        if (mounted && TickerMode.of(context) && context.read<LiveAssistCubit>().state.stage == LiveStage.idle) _showOnboarding();
       }
     });
   }
@@ -187,6 +189,11 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                 icon:const Icon(Icons.graphic_eq),label:const Text('محادثة صوتية مباشرة بدون كاميرا'),
                 onPressed:()=>showDialog<void>(context:context,builder:(_)=>const LiveConversation()),
               ):const SizedBox.shrink()),
+          if (state.stage != LiveStage.preparing && state.stage != LiveStage.ending) ...[
+            const SizedBox(height: 12),
+            _walkingModeToggle(theme, state),
+            const SizedBox(height: 12),
+          ],
           _sessionCardWithViewfinder(theme, state),
           const SizedBox(height: AppSpacing.md),
           if (state.isLive || state.stage == LiveStage.ending) _controls(theme, state),
@@ -507,8 +514,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                 ),
               ],
             ),
-            const SizedBox(height: AppSpacing.sm),
-            _walkingModeToggle(theme, state),
+
             const SizedBox(height: AppSpacing.sm),
             Row(
               children: [
@@ -604,25 +610,39 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
   /// emerald, and a border that thickens when armed. Colour is never the only
   /// signal: the pulse animates and the check mark fills.
   Widget _walkingModeToggle(ThemeData theme, LiveAssistState state) {
-    final active = state.walkingMode;
+    final paused = state.walkingMode && state.narrationPaused;
+    final active = state.isLive && state.walkingMode && !paused;
+    final status = paused ? 'walk_paused' :
+        state.notice == 'walking_unavailable' ? 'walking_unavailable' :
+        !active ? 'walking_mode_off' : state.notice ??
+        (state.beats.isEmpty ? 'walk_starting' : 'walking_mode_on');
+    void activate() {
+      final cubit = context.read<LiveAssistCubit>();
+      if (paused) {
+        cubit.resumeNarration();
+      } else {
+        cubit.toggleWalkingMode();
+      }
+    }
     return Semantics(
       container:true,excludeSemantics:true,
-      onTap:()=>context.read<LiveAssistCubit>().toggleWalkingMode(),
+      onTap: activate,
+      value: status.tr(),
       toggled: active,
       label: 'walking_mode_semantics'.tr(),
       hint: 'walking_mode_hint'.tr(),
       child: InkWell(
         onTap: () {
           getIt<AnalyticsService>().track(AnalyticsService.walkingModeToggled);
-          context.read<LiveAssistCubit>().toggleWalkingMode();
+          activate();
         },
         borderRadius: BorderRadius.circular(AppSpacing.radius),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 220),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           decoration: BoxDecoration(
-            gradient: active ? AppColors.emeraldGradient : null,
-            color: active ? null : AppColors.surfaceHigh,
+            gradient: active && state.notice == null ? AppColors.emeraldGradient : null,
+            color: active ? (state.notice == null ? null : AppColors.amber) : AppColors.surfaceHigh,
             borderRadius: BorderRadius.circular(AppSpacing.radius),
             border: Border.all(
               color: active ? AppColors.emerald : AppColors.border,
@@ -650,8 +670,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      (state.notice == 'walking_unavailable' ? state.notice! :
-                          active ? 'walking_mode_on' : 'walking_mode_off').tr(),
+                      status.tr(),
                       style: AppTypography.bodySmall.copyWith(
                         color: active ? const Color(0xFF04160F) : AppColors.textLow,
                       ),
@@ -660,7 +679,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                 ),
               ),
               Icon(
-                active ? Icons.check_circle : Icons.radio_button_unchecked,
+                active ? (state.notice != null ? Icons.info_outline : Icons.sensors) : Icons.play_circle_outline,
                 size: 28,
                 color: active ? const Color(0xFF04160F) : AppColors.textLow,
               ),

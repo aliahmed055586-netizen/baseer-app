@@ -148,17 +148,16 @@ class PrefsService {
 
   /// Egyptian neural voice choice (male/female), pace, and prosody.
   ///
-  /// Defaults: male voice, slow pace, clear prosody. For a blind user in long
-  /// sessions, "clear and unhurried" is the safer default than "fast".
+  /// Preserve opt-in and previously selected pace; avoid stretching speech by default.
   bool get cloudSpeech => _prefs.getBool('cloud_speech') ?? false;
   Future<void> setCloudSpeech(bool value) => _prefs.setBool('cloud_speech', value);
   String get egyptianVoice => _prefs.getString(_kEgyptianVoice) ?? 'male';
   Future<void> setEgyptianVoice(String v) => _prefs.setString(_kEgyptianVoice, v);
 
-  String get egyptianPace => _prefs.getString(_kEgyptianPace) ?? 'slow';
+  String get egyptianPace => _prefs.getString(_kEgyptianPace) ?? 'normal';
   Future<void> setEgyptianPace(String v) => _prefs.setString(_kEgyptianPace, v);
 
-  String get egyptianProsody => _prefs.getString(_kEgyptianProsody) ?? 'clear';
+  String get egyptianProsody => _prefs.getString(_kEgyptianProsody) ?? 'natural';
   Future<void> setEgyptianProsody(String v) =>
       _prefs.setString(_kEgyptianProsody, v);
 

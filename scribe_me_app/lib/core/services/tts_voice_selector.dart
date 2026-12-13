@@ -87,6 +87,12 @@ class TtsVoiceSelector {
         final locale = (best.voice['locale'] ?? best.voice['language'] ?? 'ar')
             .toLowerCase()
             .replaceAll('_', '-');
+        // Some engines expose the Egyptian language but list only a Saudi
+        // voice. A specific, different voice must not override that dialect.
+        if (!locale.startsWith('ar-eg') && languages.any((language) =>
+            '$language'.toLowerCase().replaceAll('_','-') == 'ar-eg')) {
+          return const TtsVoiceChoice(localeId: 'ar-eg', reason: 'Egyptian language installed');
+        }
         return TtsVoiceChoice(
           localeId: locale,
           voice: best.voice,

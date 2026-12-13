@@ -272,6 +272,15 @@ class GlobalVoiceController {
     _handled++;
     _lastTranscript = transcript;
 
+    // Only match whole commands, never a question about walking or a negation.
+    final walk = RegExp(r'^(شغل|افتح|فعل|ابدا|اقفل|الغ|اطفي|start|stop) (?:وضع المشي|walking mode)$')
+        .firstMatch(VoiceIntentParser.withoutWake(transcript));
+    if (walk != null && executor?.onWalkingMode != null) {
+      final enabled = !const {'اقفل', 'الغ', 'اطفي', 'stop'}.contains(walk[1]);
+      await executor!.execute(VoiceAction(type: VoiceActionType.toggleWalkingMode, enabled: enabled));
+      return;
+    }
+
     // 1. Urgent interruption: never waits for a network round trip. "توقف" is the
     //    one command a blind user needs to work in milliseconds, every time.
     if (VoiceActionParser.isUrgentStop(transcript)) {

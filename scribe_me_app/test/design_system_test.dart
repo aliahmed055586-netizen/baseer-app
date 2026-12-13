@@ -43,19 +43,19 @@ void main() {
     final dark = AppTheme.dark();
 
     test('the palette is the midnight-navy system', () {
-      expect(dark.scaffoldBackgroundColor, const Color(0xFF060A13));
-      expect(dark.colorScheme.surface, const Color(0xFF0B1220));
-      expect(dark.colorScheme.primary, const Color(0xFF4CC2FF));
-      expect(dark.colorScheme.secondary, const Color(0xFF10B981));
-      expect(dark.colorScheme.error, const Color(0xFFEF4444));
+      expect(dark.scaffoldBackgroundColor, const Color(0xFF100E17));
+      expect(dark.colorScheme.surface, const Color(0xFF1C1926));
+      expect(dark.colorScheme.primary, const Color(0xFFC7ABFF));
+      expect(dark.colorScheme.secondary, const Color(0xFF75EDBC));
+      expect(dark.colorScheme.error, const Color(0xFFFF838E));
       expect(dark.brightness, Brightness.dark);
     });
 
     test('cards have 20px corners and a hairline border', () {
       final shape = dark.cardTheme.shape! as RoundedRectangleBorder;
       expect(shape.borderRadius, BorderRadius.circular(20));
-      expect(shape.side.color, const Color(0xFF1E2C46));
-      expect(dark.cardTheme.color, const Color(0xFF0B1220));
+      expect(shape.side.color, const Color(0xFF3B354B));
+      expect(dark.cardTheme.color, const Color(0xFF1C1926));
     });
 
     test('primary buttons are 56dp tall with a 20px radius', () {
@@ -67,7 +67,7 @@ void main() {
 
     test('the focus ring is the accent, not the default', () {
       final focused = dark.inputDecorationTheme.focusedBorder! as OutlineInputBorder;
-      expect(focused.borderSide.color, const Color(0xFF4CC2FF));
+      expect(focused.borderSide.color, const Color(0xFFC7ABFF));
       expect(focused.borderSide.width, 2.5);
     });
 

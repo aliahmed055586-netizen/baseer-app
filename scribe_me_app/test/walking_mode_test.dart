@@ -99,6 +99,7 @@ void main() {
 
       final body = adapter.last?.data as Map?;
       final prompt = (((body?['contents'] as List).first as Map)['parts'] as List).first as Map;
+      expect(body?['generationConfig']['maxOutputTokens'], 96);
       final promptText = prompt['text'] as String;
       expect(promptText, contains('مرشد حركة وأمان'));
       expect(promptText, contains('[PROXIMITY: CLOSE]'));

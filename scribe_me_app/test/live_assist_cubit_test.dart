@@ -469,6 +469,7 @@ void main() {
     expect(cubit.state.walkingMode, isTrue);
     // The user is not looking at the screen: the mode must announce itself, in
     // Arabic, through the same speech path as the narration.
+    expect(cubit.state.isLive, isTrue);
     expect(tts.arabic.single, contains('شغلتلك وضع المشي'));
 
     await cubit.toggleWalkingMode();
@@ -477,19 +478,20 @@ void main() {
     expect(tts.arabic.last, contains('وقفت وضع المشي'));
   });
 
-  test('Walking Mode survives a session and does not disturb the session state',
+  test('Walking Mode resumes a paused session and resets on end',
       () async {
     final cubit = buildCubit(const _GrantingPermissions());
     addTearDown(cubit.close);
 
     await cubit.startSession();
+    await cubit.pauseNarration();
     await cubit.toggleWalkingMode();
+    expect(cubit.state.narrationPaused, isFalse);
     expect(cubit.state.walkingMode, isTrue);
     expect(cubit.state.stage, LiveStage.live);
 
     await cubit.endSession();
     expect(cubit.state.stage, LiveStage.ended);
-    // Ending a session must not crash with the faster loop running.
-    expect(cubit.state.walkingMode, isTrue);
+    expect(cubit.state.walkingMode, isFalse);
   });
 }

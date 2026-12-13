@@ -287,7 +287,10 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
           _markSpeaking(true, visual: true);
           var spoken = false;
           try {
-            await _chime.play(times: times);
+            // Haptics are immediate. Do not consume the frame lifetime waiting
+            // for a second tone or a slow audio plugin before speaking.
+            await _chime.play(times: times).timeout(
+              const Duration(milliseconds: 220), onTimeout: () {});
             if (!valid()) return false;
             spoken = await _tts.speakWhileCurrent(text, localeCode: _voiceLocale,
                 localOnly: true, valid: () => generation == _speechGeneration && valid());
@@ -745,14 +748,14 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     // user who talks in this register, and formal Arabic here sounds like a
     // different, colder assistant.
     'ar': {
-      'voice_preview': 'أهلاً، أنا مساعدك. هقولك اللي حواليك وانت ماشي.',
+      'voice_preview': 'إزيّك، أنا بَصير. هاقولّك إيه اللي ظاهر في الصورة.',
       'started': 'بشغّل الكاميرا.',
       'mic_unavailable': 'الميكروفون مش متاح.',
       'mic_on': 'الميكروفون شغال.',
       'mic_off': 'قفلت الميكروفون.',
       'ended': 'خلصت الجلسة. لو احتاجتني قوللي.',
       'language_set': 'شغلتلك الصوت العربي.',
-      'vision_unavailable': 'مش عارف أقرا الصورة دلوقتي. هجرب تاني.',
+      'vision_unavailable': 'الصورة مش واضحة دلوقتي. هجرّب تاني.',
       'walking_unavailable': 'تنبيهات المشي مش متاحة. محتاج خدمة رؤية متصلة.',
       'walking_on': 'شغلتلك وضع المشي. ما تعتمدش على التنبيهات لوحدها.',
       'walking_off': 'وقفت وضع المشي',
@@ -760,7 +763,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       'listening_off': 'قفلت الميكروفون.',
       'narration_paused': 'وقفت. قول كمل لما تحب أكمل.',
       'narration_resumed': 'ماشي، كملت.',
-      'narration_running': 'أنا بكمل بالفعل.',
+      'narration_running': 'الوصف شغّال.',
     },
   };
 
@@ -795,34 +798,50 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// Confirmed out loud, because the whole point is that the user is not looking
   /// at the screen. The mode is deliberately not persisted: it starts off each
   /// launch, so narration never silently switches to hazard-only rules.
+  bool _changingMode = false;
+
   Future<void> toggleWalkingMode() async {
-    if (_search != null) {
-      _dropSearch();
-      unawaited(cancelSpeech(reason:'switch to walking'));
-      emit(state.copyWith(searchTarget:''));
+    if (_changingMode || isClosed || _closing || !_tabVisible() ||
+        state.stage == LiveStage.ending || state.stage == LiveStage.preparing) return;
+    _changingMode = true;
+    try {
+      final next = !state.walkingMode;
+      final gateway = _vision.gateway;
+      if (next && !_vision.hasSceneProvider && gateway != null &&
+          _vision.preference != VisionProviderPreference.onDevice) {
+        final session = _session;
+        await gateway.reconnect();
+        if (_closing || isClosed || !_tabVisible() || session != _session) return;
+      }
+      if (next && !_vision.hasSceneProvider) {
+        emit(state.copyWith(notice: 'walking_unavailable'));
+        _say(_spoken('walking_unavailable', _voiceLocale), priority: true);
+        return;
+      }
+      if (next && !state.isLive) {
+        await _beginSession(walking: true);
+        if (!state.isLive || !state.walkingMode || !_tabVisible()) return;
+      } else {
+        _dropSearch();
+        _visionTimer?.cancel();
+        final session = _session;
+        await cancelSpeech(reason: 'switch walking mode');
+        if (_closing || isClosed || session != _session || !_tabVisible()) return;
+        _memory.clear();
+        _lastCapture = -5000;
+        _lastObjectCue = -6000;
+        emit(state.copyWith(walkingMode: next, searchTarget: '', beats: const [],
+          narrationPaused: next ? false : state.narrationPaused, clearNotice: true));
+        if (state.isLive) _startVisionLoop();
+      }
+      if (next) {
+        unawaited(_chime.init());
+        unawaited(_vibration.confirmWalkingMode());
+      }
+      _say(_spoken(next ? 'walking_on' : 'walking_off', _voiceLocale), priority: true);
+    } finally {
+      _changingMode = false;
     }
-    final next = !state.walkingMode;
-    if (next && !_vision.hasSceneProvider) {
-      emit(state.copyWith(notice: 'walking_unavailable'));
-      _say(_spoken('walking_unavailable', _voiceLocale));
-      return;
-    }
-    _invalidateVision();
-    emit(state.copyWith(walkingMode: next));
-    if (next) {
-      // Warm the tone generator now so the first hazard does not wait on it.
-      unawaited(_chime.init());
-      // Tactile confirmation that hazard alerts are live — the user cannot see the
-      // toggle flip, and the double pulse is quicker to notice than the sentence.
-      unawaited(_vibration.confirmWalkingMode());
-    }
-    AppLogger.instance.log(
-      'live',
-      'walking mode ${next ? 'ON' : 'OFF'} (interval '
-          '${_visionInterval.inMilliseconds} ms)',
-    );
-    if (state.stage == LiveStage.live) _startVisionLoop();
-    _say(_spoken(next ? 'walking_on' : 'walking_off', _voiceLocale));
   }
 
   void _loadPreferences() {
@@ -892,7 +911,9 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     _say(_spoken('language_set', language), locale: language);
   }
 
-  Future<void> startSession({bool screenShare = false}) async {
+  Future<void> startSession({bool screenShare = false}) => _beginSession(screenShare: screenShare);
+
+  Future<void> _beginSession({bool screenShare = false, bool walking = false}) async {
     if (_closing || isClosed || state.isLive || state.stage == LiveStage.preparing ||
         state.stage == LiveStage.ending) return;
     _obscured=false;
@@ -906,13 +927,17 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       final mic = await _permissions.ensureMicrophone()
           .timeout(const Duration(seconds: 30), onTimeout: () => false);
       if (session != _session) return;
-      emit(state.copyWith(stage: LiveStage.live, micOn: mic,
+      if (walking && (!_tabVisible() || !_vision.hasSceneProvider)) {
+        emit(state.copyWith(stage: LiveStage.idle, notice: 'walking_unavailable'));
+        return;
+      }
+      emit(state.copyWith(stage: LiveStage.live, micOn: mic, walkingMode: walking,
           notice: screenShare ? 'live_feature_unavailable' :
               mic ? null : 'live_assist_microphone_unavailable'));
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (session == _session && !isClosed) emit(state.copyWith(elapsed: state.elapsed + 1));
       });
-      _say(_spoken(mic ? 'started' : 'mic_unavailable', _voiceLocale), priority: true);
+      if (!walking) _say(_spoken(mic ? 'started' : 'mic_unavailable', _voiceLocale), priority: true);
       _startVisionLoop();
       if (mic) unawaited(_startListening());
     } on Object catch (error, stack) {
@@ -989,14 +1014,15 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// proximity, danger or a clear path; report only its location in the frame.
   void localObject(){
     if(isClosed || _closing || !state.isLive || !_tabVisible() || !_frames.usesPreview ||
-        _obscured || state.narrationPaused || !state.walkingMode || _speaking ||
+        _obscured || state.narrationPaused || !state.walkingMode ||
         _clock.elapsedMilliseconds-_lastObjectCue<5000)return;
     _lastObjectCue=_clock.elapsedMilliseconds;
     final rev=_frames.revision;
     final scene=_scene;
     final observed=_lastObjectCue;
-    final text=_voiceLocale.startsWith('ar')?'جسم في نص الصورة. البُعد مش معروف.':'Object in the center of the image. Distance unknown.';
+    final text=_voiceLocale.startsWith('ar')?'فيه جسم في نُصّ الصورة. المسافة مش معروفة.':'Object in the center of the image. Distance unknown.';
     unawaited(_vibration.wave(const [0,40]));
+    if (_speaking) return;
     _say(text,priority:true,valid:()=>scene==_scene && state.isLive && state.walkingMode && !_obscured &&
         !state.narrationPaused && rev==_frames.revision && _clock.elapsedMilliseconds-observed<900);
   }
@@ -1035,6 +1061,8 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     emit(state.copyWith(notice: key, beats: const []));
     _say(key=='scene_obscured'
         ? (_voiceLocale.startsWith('ar')?'الصورة مش واضحة. راجع الإضاءة وعدسة الكاميرا.':'Image unclear. Check the lighting and lens.')
+        : key == 'walk_late'
+        ? (_voiceLocale.startsWith('ar') ? 'الاتصال بطيء. مفيش تنبيه حديث.' : 'Slow connection. No fresh alert.')
         : key == 'camera_unavailable'
         ? (_voiceLocale.startsWith('ar') ? 'مش شايف دلوقتي. اتأكد من الكاميرا.' : 'Camera unavailable.')
         : key == 'walking_unavailable'
@@ -1120,7 +1148,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       if (!current()) return;
       if (!result.hasText || result.source == VisionSource.unavailable ||
           (walking && result.source != VisionSource.remote) || age.elapsed >= limit) {
-        _miss('live_assist_vision_nothing');
+        _miss(walking && (token.isCancelled || age.elapsed >= limit) ? 'walk_late' : 'live_assist_vision_nothing');
         return;
       }
       _visionMisses = 0;
@@ -1147,12 +1175,12 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       } else {
         _sayWithAlert(update, result.proximity, valid);
       }
-    } on Object {
+    } on Object catch (error) {
       if (current()) {
         if (search != null) {
           _finishSearch(null);
         } else {
-          _miss('live_assist_vision_nothing');
+          _miss(walking && (error is TimeoutException || token.isCancelled) ? 'walk_late' : 'live_assist_vision_nothing');
         }
       }
     } finally {
@@ -1220,7 +1248,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   Future<void> endSession() async {
     if (_closing || state.stage == LiveStage.ending || state.stage == LiveStage.ended) return;
     final session = ++_session;
-    emit(state.copyWith(stage: LiveStage.ending));
+    emit(state.copyWith(stage: LiveStage.ending, walkingMode: false));
     await _teardown();
     if (session != _session) return;
     emit(state.copyWith(stage: LiveStage.ended, listening: false, micOn: false,

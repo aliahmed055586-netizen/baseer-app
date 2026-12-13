@@ -27,20 +27,41 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
   late EgyptianSpeechConfig _config;
   final _player = GetIt.instance<AzureTtsPlayer>();
 
+  bool _previewing = false;
+  String? _feedback;
+  Future<void> _preview() async {
+    if (_previewing || !_player.enabled) return;
+    setState(() { _previewing = true; _feedback = null; });
+    _player.retryPreview();
+    final before = _player.completedChunks;
+    try {
+      await GetIt.instance<VoiceUiService>().announce(
+        'إزيّك، أنا بَصير، تحبّ أقرالك إيه النهارده؟', force: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _previewing = false;
+          _feedback = _player.completedChunks > before
+              ? 'سمعت الصوت المصري السحابي.'
+              : 'التجربة السحابية ما اكتملتش. التطبيق بيحاول يستخدم صوت الجهاز لو الاتصال فشل.';
+        });
+      }
+    }
+  }
+
   Future<void> _toggleCloud(bool enabled) async {
-    setState(() => _player.enabled = enabled);
+    setState(() { _player.enabled = enabled; _feedback = null; });
     final voice = GetIt.instance<VoiceUiService>();
     await Future.wait([
       voice.stop(),
       GetIt.instance<PrefsService>().setCloudSpeech(enabled),
     ]);
     if (mounted && _player.enabled == enabled) {
-      await voice.announce(
-        enabled
-            ? 'هجرب الصوت المصري. لو الخدمة مش متاحة هستخدم صوت الموبايل.'
-            : 'رجعنا لصوت الموبايل.',
-        force: true,
-      );
+      if (enabled) {
+        await _preview();
+      } else {
+        await voice.announce('رجعنا لصوت الموبايل.', force: true);
+      }
     }
   }
 
@@ -67,12 +88,7 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
     ]);
     if (!mounted || _config != next || !_player.enabled) return;
     AppLogger.instance.log('settings', 'egyptian voice → $next');
-    // The confirmation is spoken with the new settings, so it doubles as a
-    // preview: "شاكر، بطيء" is exactly what the user will hear from now on.
-    await GetIt.instance<VoiceUiService>().announce(
-      'تجربة ${next.voice.description}، ${next.pace.label}',
-      force: true,
-    );
+    await _preview();
   }
 
   @override
@@ -91,11 +107,19 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
             AccessibleSwitchTile(
               title: 'الصوت المصري السحابي',
               subtitle:
-                  'بيبعت النص المنطوق، بما فيه محتوى الملفات، لخدمة الصوت. لو الاتصال فشل هنستخدم صوت الموبايل.',
+                  'بيبعت النص المنطوق، بما فيه محتوى الملفات، لخدمة الصوت. تنبيهات المشي العاجلة بصوت الجهاز عشان ما تتأخرش.',
               value: _player.enabled,
               onChanged: _toggleCloud,
             ),
           if (_player.hasProxy && _player.enabled) ...[
+            FilledButton.icon(
+              onPressed: _previewing ? null : _preview,
+              icon: const Icon(Icons.graphic_eq_rounded),
+              label: Text(_previewing ? 'بنجرب الصوت…' : 'اسمع عيّنة بالمصري'),
+            ),
+            if (_feedback != null)
+              Semantics(liveRegion: true, child: Text(_feedback!)),
+            const SizedBox(height: 12),
             _OptionRow<EgyptianVoice>(
               title: 'نوع الصوت',
               options: EgyptianVoice.values,

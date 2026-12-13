@@ -395,7 +395,7 @@
   "live_assist_vision_nothing": "Nothing clear yet — point the camera at the scene.",
   "walking_mode": "Walking mode",
   "walking_mode_on": "Active — visual alerts, no distance measurement",
-  "walking_mode_off": "Off — full descriptions",
+  "walking_mode_off": "Tap to start camera alerts",
   "walking_mode_semantics": "Walking and navigation mode",
   "walking_mode_hint": "Alerts may be late or incorrect. Do not rely on them to cross a road.",
   "mic_open": "Listening",
@@ -454,6 +454,12 @@
   "save_data": "Save data and battery",
   "save_data_info": "Automatic descriptions every 4 seconds instead of 1.5. Walking and search timing stays the same.",
   "reader_hint": "Screen reader active. Baseer skips duplicate button and screen announcements. Reading and scene descriptions remain available.",
-  "home_intro": "What would you like to read?",
-  "voice_examples": "Try saying “اقرألي” or “لخّصلي الكتاب”"
+  "home_intro": "What’s next?",
+  "voice_examples": "Try saying “Start walking mode”",
+  "walk_start": "Start camera alerts",
+  "voice_studio": "Try Egyptian speech",
+  "walk_late": "Slow connection. No fresh alert. Do not rely on the camera alone.",
+  "walk_starting": "Waiting for a clear camera frame",
+  "walk_paused": "Alerts paused. Tap to resume.",
+  "walk_local": "Object in the center. Distance unknown."
 }

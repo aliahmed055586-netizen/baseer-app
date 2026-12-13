@@ -1,61 +1,43 @@
 import 'package:flutter/material.dart';
 
-/// The Baseer visual language: midnight-navy surfaces with luminous azure
-/// accents, hairlines and soft glows — deep, quiet, and deliberately restrained.
-///
-/// Contrast is a safety property here, not a style choice — the app's users are
-/// blind or low-vision, and "low vision" includes people who read by contrast
-/// and size rather than by screen reader. Every foreground/background pair below
-/// was measured for WCAG **AAA** against the surface it actually sits on:
-///
-/// | pair | ratio |
-/// |---|---|
-/// | `textHi #F8FAFC` on `bg #060A13` | ~18.9:1 |
-/// | `textMid #C7D4E8` on `bg #060A13` | ~13.2:1 |
-/// | `textLow #96A6BF` on `bg #060A13` | ~8.0:1 |
-/// | `cyan #4CC2FF` on `bg #060A13` | ~9.9:1 |
-/// | `cyan #4CC2FF` on `surface #0B1220` | ~9.3:1 |
-/// | `emerald #10B981` on `surface #0B1220` | ~7.4:1 |
-/// | `amber #F59E0B` / `coral #EF4444` on `surface` | ~8.7:1 / ~5.0:1 |
-///
-/// The accent stays a single hue family (azure → royal blue); warm colours are
-/// reserved for state (success, warning, danger) so colour keeps meaning.
+/// Plum ink, lilac and fresh mint. The original token names are retained
+/// for screen compatibility. Light backgrounds use the deep violet link ink.
 class AppColors {
   AppColors._();
 
-  // --- Surfaces (midnight → navy) ---
-  static const Color bg = Color(0xFF060A13);
-  static const Color surface = Color(0xFF0B1220);
-  static const Color surfaceHigh = Color(0xFF131E33);
-  static const Color border = Color(0xFF1E2C46);
+  // --- Surfaces (ink → plum) ---
+  static const Color bg = Color(0xFF100E17);
+  static const Color surface = Color(0xFF1C1926);
+  static const Color surfaceHigh = Color(0xFF282435);
+  static const Color border = Color(0xFF3B354B);
 
   /// Hairline used on raised surfaces: brighter than [border], still AA over
   /// [surfaceHigh] because it is decoration, never text.
-  static const Color borderHi = Color(0xFF2C3E5F);
+  static const Color borderHi = Color(0xFF594F6F);
 
   // --- Accents ---
-  static const Color cyan = Color(0xFF4CC2FF);
-  static const Color blue = Color(0xFF2E5BFF);
-  static const Color royal = Color(0xFF1D3FA8);
-  static const Color ice = Color(0xFFA8CFFF);
-  static const Color emerald = Color(0xFF10B981);
-  static const Color amber = Color(0xFFF59E0B);
-  static const Color coral = Color(0xFFEF4444);
+  static const Color cyan = Color(0xFFC7ABFF);
+  static const Color blue = Color(0xFF7241C6);
+  static const Color royal = Color(0xFF55289C);
+  static const Color ice = Color(0xFFE3D5FF);
+  static const Color emerald = Color(0xFF75EDBC);
+  static const Color amber = Color(0xFFFFC275);
+  static const Color coral = Color(0xFFFF838E);
 
   // --- Text ---
-  static const Color textHi = Color(0xFFF8FAFC);
-  static const Color textMid = Color(0xFFC7D4E8);
-  static const Color textLow = Color(0xFF96A6BF);
+  static const Color textHi = Color(0xFFFBF9FF);
+  static const Color textMid = Color(0xFFE3DEEE);
+  static const Color textLow = Color(0xFFBFB6D1);
 
   /// Light-mode equivalents, still on-brand, for the user who switches explicitly
   /// in Settings. Same components and hierarchy, inverted surfaces.
-  static const Color bgLight = Color(0xFFF4F7FC);
+  static const Color bgLight = Color(0xFFF8F6FF);
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color surfaceHighLight = Color(0xFFE8EEF8);
-  static const Color borderLight = Color(0xFFCFD9E8);
-  static const Color textHiLight = Color(0xFF0A1220);
-  static const Color textMidLight = Color(0xFF2B3A52);
-  static const Color textLowLight = Color(0xFF54637C);
+  static const Color surfaceHighLight = Color(0xFFEDE9F7);
+  static const Color borderLight = Color(0xFFD5CEE4);
+  static const Color textHiLight = Color(0xFF1C142A);
+  static const Color textMidLight = Color(0xFF453958);
+  static const Color textLowLight = Color(0xFF584D6B);
 
   // --- Back-compat aliases used across the existing screens ---
   static const Color brand = cyan;
@@ -83,16 +65,16 @@ class AppColors {
   /// Elevation inside a dark UI: a raised surface plus a hairline border reads as
   /// depth where a shadow would be invisible.
   static List<BoxShadow> elevation = [
-    BoxShadow(color: Colors.black.withValues(alpha: 0.45), blurRadius: 18, offset: const Offset(0, 8)),
+    BoxShadow(color: Colors.black.withValues(alpha: 0.12), blurRadius: 12, offset: const Offset(0, 4)),
   ];
 
   /// Depth model for 3D-style buttons: a solid darker lip, never a soft shadow.
   static Color lip(Color face) => Color.lerp(face, Colors.black, 0.35)!;
 
-  /// The accent ramp: azure at the light end, royal blue at the deep end. One
+  /// The accent ramp: lilac at the light end, purple at the deep end. One
   /// hue family so the whole app reads as a single material.
   // Dark labels stay legible across the full button, not just its light edge.
-  static const actionGradient = LinearGradient(colors:[Color(0xFF75E3FA),Color(0xFF60AFFF)]);
+  static const actionGradient = LinearGradient(colors:[Color(0xFFDBBFFF),Color(0xFFBFADFF)]);
   static Color linkOf(BuildContext context) => _isLight(context) ? royal : cyan;
   static const LinearGradient brandGradient = LinearGradient(
     colors: [cyan, blue],
@@ -103,7 +85,7 @@ class AppColors {
   /// The same ramp, quieter, for large surfaces (hero cards, headers) where the
   /// full-strength gradient would compete with the text sitting on it.
   static const LinearGradient brandGradientSoft = LinearGradient(
-    colors: [Color(0xFF1B3357), Color(0xFF0E1A30)],
+    colors: [Color(0xFF3A2850), Color(0xFF1D1529)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
@@ -116,7 +98,7 @@ class AppColors {
   );
 
   static const LinearGradient emeraldGradient = LinearGradient(
-    colors: [Color(0xFF34D399), emerald],
+    colors: [Color(0xFFAEFADB), emerald],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
@@ -279,7 +261,7 @@ class AppTheme {
       tertiary: AppColors.amber,
       onTertiary: const Color(0xFF1A1204),
       error: AppColors.coral,
-      onError: Colors.white,
+      onError: AppColors.bg,
       surface: surface,
       onSurface: textHi,
       surfaceContainerHighest: surfaceHigh,
@@ -492,7 +474,7 @@ class AppTheme {
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: isDark ? AppColors.surface : AppColors.surfaceLight,
         surfaceTintColor: Colors.transparent,
-        indicatorColor: AppColors.cyan.withValues(alpha: 0.14),
+        indicatorColor: inkAccent,
         elevation: 0,
         height: 78,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
@@ -504,8 +486,8 @@ class AppTheme {
         ),
         iconTheme: WidgetStateProperty.resolveWith(
           (states) => IconThemeData(
-            size: 27,
-            color: states.contains(WidgetState.selected) ? inkAccent : textLow,
+            size: 26,
+            color: states.contains(WidgetState.selected) ? scheme.onPrimary : textLow,
           ),
         ),
       ),

@@ -25,6 +25,19 @@ class PrivateGateway extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> reconnect() async {
+    final provider = tokenProvider;
+    if (provider == null) return false;
+    final attempt = _attempt;
+    try {
+      final token = await provider();
+      if (attempt != _attempt) return connected;
+      return await connect(token);
+    } on Object {
+      return false;
+    }
+  }
+
   Future<bool> connect(String token) async {
     if (!configured || token.length < 32) return false;
     final attempt = ++_attempt;

@@ -173,7 +173,7 @@ class VisionService {
   static const String geminiWalkingPromptAr =
       'أنت مرشد حركة وأمان لشخص كفيف مصري. صف العوائق الظاهرة فقط، خصوصا أي سلمة أو درج والأبواب والحفر. '
       'ابدأ بـ [PROXIMITY: CLOSE] لو ظهر عائق قريب جدا أو [PROXIMITY: NEAR] لعائق ظاهر أبعد. '
-      'اكتب تنبيه قصير بالعامية المصرية عن العائق وجهته فقط. لا تخمن المسافات أو عدد الخطوات. '
+      'بعد العلامة قول العائق وجهته بالمصري في ست كلمات بالكتير. لا تخمن المسافات أو عدد الخطوات. '
       'لو مفيش عائق واضح اكتب [PROXIMITY: NONE] مش قادر أحدد أمان الطريق. '
       'ممنوع تأكيد الأمان أو إعطاء تعليمات بالحركة أو العبور.';
 
@@ -403,7 +403,7 @@ class VisionService {
           final text = provider == VisionProviderPreference.nvidia
               ? await _describeRemotely(frame, arabic: arabic, cancelToken: cancelToken,
                   promptOverride: walking ? geminiWalkingPromptAr : geminiPromptAr)
-              : await _describeWithGemini(frame, arabic: arabic, walking: walking,
+              : await _describeWithGemini(frame, arabic: arabic, walking: walking, maxTokens: walking ? 96 : 160,
                   cancelToken: cancelToken);
           if (text == null || cancelled()) continue;
           final (proximity, spoken) = parseProximity(text);
@@ -476,39 +476,20 @@ class VisionService {
     // On-device-only means no network calls at all, by the user's explicit choice.
     if (_preference == VisionProviderPreference.onDevice) return null;
 
-    final nvidiaOnly = _preference == VisionProviderPreference.nvidia;
-    // NVIDIA is the product's vision engine, so it goes first even in `auto`.
-    if (_preference != VisionProviderPreference.gemini && remoteConfigured) {
+    final preference = _preference;
+    for (final provider in _imageProviders(preference)) {
+      if (_preference != preference) return null;
       try {
-        final text = await _describeRemotely(
-          Uint8List(0),
-          arabic: true,
-          promptOverride: prompt,
-          textOnly: true,
-          // The NVIDIA VLM is a reasoning model: a small cap is spent thinking and
-          // it answers with an empty string. `_describeRemotely` applies the floor.
-          maxTokens: maxTokens,
-        );
+        final text = provider == VisionProviderPreference.gemini
+            ? await _describeWithGemini(Uint8List(0), arabic: true,
+                promptOverride: prompt, textOnly: true, maxTokens: maxTokens)
+            : await _describeRemotely(Uint8List(0), arabic: true,
+                promptOverride: prompt, textOnly: true, maxTokens: maxTokens);
+        if (_preference != preference) return null;
         if (text != null && text.trim().isNotEmpty) return text.trim();
-      } on Object catch (e) {
-        if(_denied(e))return null;
-        AppLogger.instance.log('vision', 'text nvidia failed');
-      }
-    }
-    if (!nvidiaOnly && geminiConfigured) {
-      try {
-        final text = await _describeWithGemini(
-          Uint8List(0),
-          arabic: true,
-          promptOverride: prompt,
-          textOnly: true,
-          maxTokens: maxTokens,
-        );
-        if (text != null && text.trim().isNotEmpty) return text.trim();
-      } on DioException catch (e) {
-        _logDioFailure('text', e);
-      } on Object catch (e) {
-        AppLogger.instance.log('vision', 'text gemini failed');
+      } on Object catch (error) {
+        if (_denied(error)) return null;
+        AppLogger.instance.log('vision', 'text provider failed');
       }
     }
     return null;

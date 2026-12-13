@@ -191,8 +191,8 @@ class BaseerPrimaryButton extends StatelessWidget {
                         tone == BaseerButtonTone.danger
                             ? AppColors.coral
                             : AppColors.cyan,
-                        blur: 22,
-                        alpha: 0.28,
+                        blur: 14,
+                        alpha: 0.12,
                       )
                     : null,
               ),
@@ -270,7 +270,15 @@ class BaseerHeroActionTile extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       child: Row(
         children: [
-          BaseerIconBadge(icon: icon, gradient: accent, size: 60),
+          Container(
+            width: 52, height: 52,
+            decoration: BoxDecoration(
+              color: active || accent == AppColors.emeraldGradient ? AppColors.emerald :
+                  accent == AppColors.hazardGradient ? AppColors.amber : AppColors.cyan,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Icon(icon, color: AppColors.bg, size: 28),
+          ),
           const SizedBox(width: 16),
           Expanded(
             child: Column(

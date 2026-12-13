@@ -8,7 +8,7 @@ import '../../../../core/services/analytics_service.dart';
 import '../../../../core/storage/secure_storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/baseer_components.dart';
-import '../../../../core/theme/baseer_graphics.dart';
+
 import '../../../../core/widgets/accessible_control.dart';
 import '../cubit/login_cubit.dart';
 import '../cubit/session_cubit.dart';
@@ -110,7 +110,11 @@ class _LoginViewState extends State<_LoginView> {
               padding: AppSpacing.screenPadding,
               children: [
                 const SizedBox(height: AppSpacing.md),
-                const Center(child: BaseerEmblem(size: 88, animate: false)),
+                Center(child: ClipRRect(
+                  borderRadius: BorderRadius.circular(32),
+                  child: Image.asset('assets/images/sight.jpg', width: 420,
+                    height: 168, fit: BoxFit.cover, excludeFromSemantics: true),
+                )),
                 const SizedBox(height: AppSpacing.md),
                 Text(
                   'welcome_scribeme'.tr(),

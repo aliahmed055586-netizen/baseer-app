@@ -401,7 +401,11 @@ class _NavBarScreenState extends State<NavBarScreen>
         child: IndexedStack(
           index: _index,
           children: [
-            TickerMode(enabled: _index == 0, child: const HomeScreen()),
+            TickerMode(enabled: _index == 0, child: HomeScreen(startWalking: () async {
+              await _navigateToScreen('live');
+              if (!mounted || _index != 2) return;
+              await getIt<LiveAssistBridge>().walkingMode?.call(true);
+            })),
             TickerMode(enabled: _index == 1, child: const SnapScreen()),
             TickerMode(enabled: _index == 2, child: const LiveAssistScreen()),
             TickerMode(enabled: _index == 3, child: const ProfileScreen()),

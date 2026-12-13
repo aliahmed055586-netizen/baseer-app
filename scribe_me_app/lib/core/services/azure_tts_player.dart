@@ -31,6 +31,9 @@ class AzureTtsPlayer {
   AudioPlayer? _player;
   CancelToken? _request;
   DateTime? _retryAt;
+  int _played = 0;
+  int get completedChunks => _played;
+  void retryPreview() => _retryAt = null;
   bool get hasProxy => gateway?.supports('tts') ?? AppConfig.validBackend(_base);
   bool get available =>
       enabled && hasProxy && (_retryAt?.isAfter(DateTime.now()) != true);
@@ -119,6 +122,7 @@ class AzureTtsPlayer {
           if (player.processingState != ProcessingState.completed)
             throw StateError('playback interrupted');
           done++;
+          _played++;
           // just_audio stays in playing state at end of stream. Prevent autoplay
           // on setFilePath before checking freshness of the following chunk.
           await player.pause();
@@ -131,7 +135,9 @@ class AzureTtsPlayer {
         }
       }
     } on Object {
-      if (active()) _retryAt = DateTime.now().add(const Duration(seconds: 20));
+      if (active()) {
+        _retryAt = DateTime.now().add(const Duration(seconds: 20));
+      }
     } finally {
       if (identical(_request, token)) await stop();
     }

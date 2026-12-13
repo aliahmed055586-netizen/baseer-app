@@ -85,11 +85,11 @@ class TtsService {
       }
       _arabicLocale = choice.localeId;
       _arabicVoice = choice.voice;
+      await _tts.setLanguage(choice.localeId);
       if (choice.voice != null) {
         // setVoice is the only way to choose between two voices of the same locale.
         await _tts.setVoice(choice.voice!);
       }
-      await _tts.setLanguage(choice.localeId);
       final available = await _tts.isLanguageAvailable(choice.localeId);
       AppLogger.instance.log(
         'tts',
