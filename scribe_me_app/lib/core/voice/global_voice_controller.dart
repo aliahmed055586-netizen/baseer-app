@@ -193,6 +193,10 @@ class GlobalVoiceController {
     if (guarded && !addressed && !urgent) return;
     if (guarded || (recent != null && recent.inMilliseconds < 1200)) {
       final output = VoiceIntentParser.normalize(_voice.lastOutput);
+      // Recognition may include the wake word even when only the action
+      // itself occurs in a spoken list of example commands.
+      final action = VoiceIntentParser.withoutWake(text);
+      if (addressed && !urgent && action.isNotEmpty && ' $output '.contains(' $action ')) return;
       if (' $output '.contains(' $normalized ') && !(urgent && normalized.split(' ').length == 1)) return;
     }
     if (isFinal && urgent && executor?.onWalkingMode != null &&

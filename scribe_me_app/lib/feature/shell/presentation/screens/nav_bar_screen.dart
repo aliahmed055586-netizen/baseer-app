@@ -4,6 +4,7 @@ import '../../../../core/services/baseer_prompts.dart';
 import '../../../../core/services/permission_service.dart';
 import '../../../profile/presentation/widgets/egyptian_voice_settings_card.dart';
 import 'dart:async';
+import '../../../auth/presentation/cubit/session_cubit.dart';
 import 'dart:io';
 
 import 'package:easy_localization/easy_localization.dart';
@@ -71,8 +72,11 @@ class _NavBarScreenState extends State<NavBarScreen>
 
   // A tab switch made under a pushed Settings page or help sheet is invisible.
   // Only unwind as far as this signed-in shell, never through the auth gate.
+  bool get _canNavigate => mounted && !_background &&
+      (!AppConfig.accounts || context.read<SessionCubit>().state.isAuthenticated);
+
   bool _showShell() {
-    if (!mounted || _background) return false;
+    if (!_canNavigate) return false;
     final shell = ModalRoute.of(context);
     if (shell == null || !shell.isActive) return false;
     if (!shell.isCurrent) {
@@ -146,7 +150,7 @@ class _NavBarScreenState extends State<NavBarScreen>
         await _navigateToScreen('live');
         await WidgetsBinding.instance.endOfFrame;
       }
-      if (!mounted || _background || (start && (_index != 2 || ModalRoute.of(context)?.isCurrent != true))) return;
+      if (!_canNavigate || (start && (_index != 2 || ModalRoute.of(context)?.isCurrent != true))) return;
       await liveBridge.camera?.call(start);
     };
     controller.onCapturePage = () async {
@@ -217,6 +221,10 @@ class _NavBarScreenState extends State<NavBarScreen>
     executor
       ..onNavigateScreen = _navigateToScreen
       ..onWalkingMode = (enabled) async {
+        if (enabled) {
+          await WidgetsBinding.instance.endOfFrame;
+          if (!_canNavigate || _index != 2 || ModalRoute.of(context)?.isCurrent != true) return;
+        }
         final handler = bridge.walkingMode;
         if (handler == null) {
           await getIt<VoiceUiService>().announce(

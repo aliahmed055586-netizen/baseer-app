@@ -53,8 +53,8 @@ void main() {
     final player = _Player();
     final log = <String>[];
     final controller = GlobalVoiceController(stt: SpeechService(), voice: VoiceUiService(tts: TtsService(neural: player)))
-      ..onBack = () async => log.add('back')
-      ..onVoiceSettings = () async => log.add('sound')
+      ..onBack = () async { log.add('back'); }
+      ..onVoiceSettings = () async { log.add('sound'); }
       ..onCamera = (v) async => log.add('camera $v');
     await controller.handleTranscript('شغل الكاميرا', isFinal: false);
     for (final cmd in ['شغّل الكاميرا', 'اقفل الكاميرا', 'ارجع', 'افتح إعدادات الصوت', 'مساعدة']) {

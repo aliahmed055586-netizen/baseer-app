@@ -290,9 +290,9 @@ class TtsService {
         }
       }
       final useCloud = arabic && !localOnly && neural != null && neural.enabled;
-      final chunks = EgyptianSpeechChunker.split(text, maxLength: useCloud ? 150 : 280);
+      final chunks = EgyptianSpeechChunker.split(text, maxLength: EgyptianSpeechChunker.maxChunkLength);
       var first = 0;
-      if (useCloud && neural != null) {
+      if (useCloud) {
         if (!neural.hasProxy && neural.gateway != null) {
           await neural.gateway!.reconnect().timeout(const Duration(seconds: 5), onTimeout: () => false);
           if (!current()) return false;
