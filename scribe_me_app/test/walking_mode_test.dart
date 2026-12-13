@@ -115,7 +115,8 @@ void main() {
       final dio = Dio()..httpClientAdapter = adapter;
       final service = VisionService(dio: dio, geminiKey: 'k');
 
-      await service.describe(Uint8List.fromList(const [1, 2, 3]), arabic: true, walking: true);
+      final result = await service.describe(Uint8List.fromList(const [1, 2, 3]), arabic: true, walking: true);
+      expect(result.hasText, isFalse, reason: 'Do not announce that the path is safe');
       var prompt = ((((adapter.last?.data as Map)['contents'] as List).first as Map)['parts'] as List)
           .first as Map;
       expect(prompt['text'], isNot(contains('اقراه في نفس الجملة')));

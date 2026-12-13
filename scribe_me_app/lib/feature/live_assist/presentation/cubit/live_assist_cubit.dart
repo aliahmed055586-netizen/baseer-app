@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart' show CancelToken;
 
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -9,14 +12,15 @@ import '../../../../core/voice/live_assist_bridge.dart';
 
 import '../../../../core/error/failures.dart';
 import '../../../../core/models/media_models.dart';
-import '../../../../core/models/system_models.dart';
 import '../../../../core/services/app_logger.dart';
-import '../../../../core/services/barge_in_policy.dart';
 import '../../../../core/services/chime_service.dart';
 import '../../../../core/services/live_assist_engine.dart';
 import '../../../../core/services/permission_service.dart';
 import '../../../../core/services/vision_service.dart';
 import '../../../../core/services/frame_grabber.dart';
+import '../../../../core/services/scene_monitor.dart';
+import '../../../../core/services/scene_memory.dart';
+import '../../../../core/services/object_search.dart';
 import '../../../../core/services/platform_bridge.dart';
 import '../../../../core/services/speech_service.dart';
 import '../../../../core/services/tts_service.dart';
@@ -45,6 +49,7 @@ class LiveAssistState extends Equatable {
     this.language = 'en',
     this.walkingMode = false,
     this.listening = false,
+    this.searchTarget = '',
     this.narrationPaused = false,
   });
 
@@ -61,9 +66,6 @@ class LiveAssistState extends Equatable {
   final Failure? failure;
   final bool degraded;
 
-  /// Non-fatal status line (for example: running without the microphone, or with
-  /// a simulated screen share because the OS refused the native service). Kept in
-  /// state so a degraded session is visible instead of silently broken.
   final String? notice;
 
   final String personality;
@@ -80,6 +82,7 @@ class LiveAssistState extends Equatable {
   /// Automatic narration paused by voice ("توقف") or by the control; resumed with
   /// "كمل" / "استمر".
   final bool narrationPaused;
+  final String searchTarget;
 
   LiveAssistState copyWith({
     LiveStage? stage,
@@ -101,6 +104,7 @@ class LiveAssistState extends Equatable {
     bool? walkingMode,
     bool? listening,
     bool? narrationPaused,
+    String? searchTarget,
     bool clearFailure = false,
     bool clearNotice = false,
     bool clearRecording = false,
@@ -125,6 +129,7 @@ class LiveAssistState extends Equatable {
         walkingMode: walkingMode ?? this.walkingMode,
         listening: listening ?? this.listening,
         narrationPaused: narrationPaused ?? this.narrationPaused,
+        searchTarget: searchTarget ?? this.searchTarget,
       );
 
   String get elapsedLabel {
@@ -155,18 +160,16 @@ class LiveAssistState extends Equatable {
         walkingMode,
         listening,
         narrationPaused,
-        beats.length,
+        searchTarget,
+        beats,
+        voices,
         events.length,
       ];
 }
 
 enum LiveStage { idle, preparing, live, ending, ended, failed }
 
-/// Drives a Live Assist session: token handshake → engine connect → mic/screen/
-/// glasses toggles → narration beats → recording hand-off → quota accounting.
-///
-/// The transport is an [LiveAssistEngine]; the app ships the local simulation and
-/// swaps in a realtime SFU engine without touching this cubit.
+/// Phone-camera sessions do not require an SFU or a server-issued room.
 class LiveAssistCubit extends Cubit<LiveAssistState> {
   LiveAssistCubit(
     this._repo,
@@ -214,27 +217,27 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   @visibleForTesting
   void say(String text, {String? locale}) => _say(text, locale: locale);
 
-  void _say(String text, {String? locale, bool priority = false}) {
+  void _say(String text, {String? locale, bool priority = false, bool Function()? valid, SceneUpdate? update}) {
+    if (_closing || isClosed) return;
     final code = locale ?? _voiceLocale;
     final generation = _speechGeneration;
     _speech = _speech.then((_) async {
       // A barge-in or a stop command happened while this line sat in the queue:
       // drop it rather than talk over the user.
-      if (generation != _speechGeneration) {
+      if (generation != _speechGeneration || valid?.call() == false) {
+        if (update != null) _memory.complete(update, false);
         AppLogger.instance.log('live', 'queued utterance dropped (superseded)');
         return;
       }
-      _markSpeaking(true);
+      _markSpeaking(true, visual: valid != null);
+      var spoken = false;
       try {
-        // Priority lines (a hazard, an OCR answer) use `announce`, which ducks
-        // rather than queues behind whatever is already playing.
-        if (priority) {
-          await _tts.announce(text, localeCode: code);
-        } else {
-          await _tts.speak(text, localeCode: code);
-        }
+        spoken = await _tts.speakWhileCurrent(text, localeCode: code,
+            valid: () => generation == _speechGeneration && (valid?.call() ?? true),
+            localOnly: priority || (valid != null && state.walkingMode));
       } finally {
-        _markSpeaking(false);
+        if (update != null) _memory.complete(update, spoken);
+        if (generation == _speechGeneration) _markSpeaking(false);
       }
     }).catchError(
       (Object e) {
@@ -258,28 +261,40 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   ///
   /// Vibration fires immediately rather than on the queue — a tactile alert that
   /// waits behind a sentence is useless to someone about to walk into a door.
-  void _sayWithAlert(String text, ProximityLevel level) {
+  void _sayWithAlert(SceneUpdate update, ProximityLevel level, bool Function() valid) {
+    final text = update.line;
     if (level != ProximityLevel.none) {
+      if (_speaking) {
+        _speechGeneration++;
+        _speech = Future.value();
+        unawaited(_tts.stop());
+      }
       unawaited(_vibration.hazard(level));
     }
     final times = chimeCountFor(level);
     if (times == 0) {
-      _say(text);
+      _say(text, valid: valid, update: update);
       return;
     }
     final generation = _speechGeneration;
     _speech = _speech
         .then((_) async {
-          if (generation != _speechGeneration) {
+          if (generation != _speechGeneration || !valid()) {
+            _memory.complete(update, false);
             AppLogger.instance.log('live', 'queued alert dropped (superseded)');
             return false;
           }
-          _markSpeaking(true);
+          _markSpeaking(true, visual: true);
+          var spoken = false;
           try {
             await _chime.play(times: times);
-            return await _tts.speak(text, localeCode: _voiceLocale);
+            if (!valid()) return false;
+            spoken = await _tts.speakWhileCurrent(text, localeCode: _voiceLocale,
+                localOnly: true, valid: () => generation == _speechGeneration && valid());
+            return spoken;
           } finally {
-            _markSpeaking(false);
+            _memory.complete(update, spoken);
+            if (generation == _speechGeneration) _markSpeaking(false);
           }
         })
         .catchError((Object e) {
@@ -296,23 +311,27 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// return without speaking.
   int _speechGeneration = 0;
   bool _speaking = false;
-  DateTime? _speechStartedAt;
+  DateTime? _speechEndedAt;
 
   bool get isSpeaking => _speaking;
   int get bargeInCount => _stt.interruptionCount;
 
-  void _markSpeaking(bool value) {
+  bool _visualSpeech = false;
+  void _markSpeaking(bool value, {bool visual = false}) {
+    _visualSpeech = value && visual;
     _speaking = value;
-    _speechStartedAt = value ? DateTime.now() : null;
+    if (!value) _speechEndedAt = DateTime.now();
   }
 
   /// Barge-in / "توقف" entry point: cut the voice off now, not after the sentence.
   Future<void> cancelSpeech({String reason = 'user request'}) async {
     _speechGeneration++;
+    _resample?.cancel();
+    _speech = Future.value();
     // Also invalidate in-flight vision: a description already on the wire would
     // otherwise land after the stop and be spoken anyway, which is exactly the
     // "locked into finishing the cycle" the user reported.
-    _visionGeneration++;
+    _invalidateVision();
     _markSpeaking(false);
     try {
       await _tts.stop();
@@ -362,25 +381,29 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   static const Duration _livePauseFor = Duration(seconds: 3);
 
   Future<void> _startListening({bool announce = false}) async {
-    if (_stt.isListening) return;
+    if (_closing) return;
     // One recogniser for the whole app. Opening a second here is what left Go Live
     // silent until a session started, and what made one phrase arrive twice.
     if (_globalMicOwns()) {
       AppLogger.instance.log('live', 'listening via the app-wide microphone');
-      if (!isClosed) emit(state.copyWith(listening: true));
+      final active = _stt.isListening || _stt.keepAlive;
+      if (!isClosed) emit(state.copyWith(listening: active, micOn: active));
       return;
     }
     _stt
       ..onResult = _onSpeechResult
       ..onSpeechDetected = () {}; // sound level changes are far too noisy to gate on
+    final session = _session;
     final ready = await _stt.init();
+    if (session != _session || isClosed) return;
     if (!ready) {
       AppLogger.instance.log('stt', 'no recogniser — barge-in unavailable');
       if (announce && !isClosed) emit(state.copyWith(notice: 'live_assist_stt_unavailable'));
       return;
     }
     await _stt.listen(pauseFor: _livePauseFor);
-    if (!isClosed) emit(state.copyWith(listening: _stt.isListening));
+    if (session != _session || isClosed) return;
+    emit(state.copyWith(listening: _stt.isListening));
   }
 
   /// TalkBack-friendly control: the user can also open/close the mic by tapping.
@@ -392,8 +415,8 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
         final toggle = getIt<LiveAssistBridge>().toggleGlobalListening;
         if (toggle != null) {
           final listening = await toggle();
-          if (!isClosed) emit(state.copyWith(listening: listening));
-          _say(_spoken(listening ? 'listening_on' : 'listening_off', _voiceLocale));
+          if (!isClosed) emit(state.copyWith(listening: listening, micOn:listening));
+
           return;
         }
       } on Object catch (e) {
@@ -407,33 +430,27 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       return;
     }
     await _startListening(announce: true);
-    _say(_spoken('listening_on', _voiceLocale));
+    if (!isClosed && state.listening) _say(_spoken('listening_on', _voiceLocale));
   }
 
   /// Every recognised phrase lands here — partials drive barge-in, finals become
   /// commands or questions.
   void _onSpeechResult(String text, bool isFinal) {
-    AppLogger.instance.log('stt', '${isFinal ? 'final' : 'partial'}: "$text"');
-    final sinceStart =
-        _speechStartedAt == null ? null : DateTime.now().difference(_speechStartedAt!);
-    // A stop word is honoured on a PARTIAL too, exactly like the app-wide
-    // recogniser does: waiting for the final result means several more seconds of
-    // speech the user already asked to stop.
-    if (VoiceIntentParser.isUrgentStop(text)) {
+    if (_closing || !state.isLive || !state.micOn) return;
+    final normalized = VoiceIntentParser.normalize(text);
+    final guarded = _tts.speaking.value || _speaking || (_speechEndedAt != null &&
+        DateTime.now().difference(_speechEndedAt!).inMilliseconds < 400);
+    if (guarded && ' ${VoiceIntentParser.normalize(_tts.lastOutput)} '.contains(' $normalized ')) return;
+    final stop = VoiceIntentParser.isUrgentStop(text);
+    final addressed = VoiceIntentParser.addressed(text);
+    if (guarded && !stop && !addressed) return;
+    if (stop || (addressed && guarded)) {
       _stt.noteInterruption();
       unawaited(pauseNarration());
-      return;
     }
-    if (BargeInPolicy.shouldInterrupt(
-      transcript: text,
-      speaking: _speaking,
-      sinceSpeechStart: sinceStart,
-    )) {
-      _stt.noteInterruption();
-      unawaited(cancelSpeech(reason: 'barge-in "$text"'));
-    }
-    // Only finals are acted on as a command: partials are the barge-in signal.
-    if (isFinal) unawaited(submitSpokenQuery(text));
+    if (!isFinal || (stop && !VoiceIntentParser.wantsExplanation(text))) return;
+    final command = addressed ? VoiceIntentParser.withoutWake(text) : text;
+    if (command.isNotEmpty) unawaited(submitSpokenQuery(command));
   }
 
   /// Routes one spoken phrase: stop / resume / read / explain / free-form question.
@@ -445,12 +462,19 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// Public and side-effect-light so the whole conversation policy is testable
   /// without a microphone.
   Future<void> submitSpokenQuery(String transcript) async {
+    if (ObjectSearch.cancelRequested(transcript)) {
+      if (_search != null || state.searchTarget.isNotEmpty) return pauseNarration();
+      _searchTurn++;
+      return;
+    }
+    final target = ObjectSearch.requestedTarget(transcript);
+    if (target != null) return findObject(target);
     final intent = VoiceIntentParser.classify(transcript);
     final compound = intent == VoiceIntent.stop &&
         VoiceIntentParser.wantsExplanation(transcript);
     AppLogger.instance.log(
       'live',
-      'spoken intent=${intent.name}${compound ? ' + explain' : ''}: "$transcript"',
+      'spoken intent=${intent.name}${compound ? ' + explain' : ''}',
     );
     if (compound) {
       await pauseNarration();
@@ -473,28 +497,31 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// "توقف" / "اسكت": silence now, stop scanning, keep the session (and the mic)
   /// alive for "كمل".
   Future<void> pauseNarration() async {
-    if (state.narrationPaused) return;
+    _dropSearch();
+    if (state.narrationPaused) {
+      await cancelSpeech(reason: 'paused question interrupted');
+      return;
+    }
     // Bump before emitting so an in-flight analysis sees the change the moment
     // its await returns.
-    _visionGeneration++;
-    emit(state.copyWith(narrationPaused: true));
-    await cancelSpeech(reason: 'pause command');
+    emit(state.copyWith(narrationPaused: true, searchTarget:''));
     _visionTimer?.cancel();
     _visionTimer = null;
+    await cancelSpeech(reason: 'pause command');
     AppLogger.instance.log('live', 'narration paused (voice or control)');
-    // Spoken *after* the cut, so the user hears a short acknowledgement, not
-    // another paragraph.
-    _say(_spoken('narration_paused', _voiceLocale));
   }
 
   Future<void> resumeNarration() async {
+    if (_search != null || (state.beats.isNotEmpty && state.beats.last.source == 'find')) {
+      await pauseNarration();
+      if (!_closing && !isClosed) emit(state.copyWith(beats:const []));
+    }
+    if (_closing || isClosed) return;
     if (!state.narrationPaused) {
       _say(_spoken('narration_running', _voiceLocale));
       return;
     }
     emit(state.copyWith(narrationPaused: false));
-    _lastWalkingLine = null;
-    _lastSpokenLine = null;
     if (state.stage == LiveStage.live) _startVisionLoop();
     AppLogger.instance.log('live', 'narration resumed (voice or control)');
     _say(_spoken('narration_resumed', _voiceLocale));
@@ -510,6 +537,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// phrase was understood and then dropped by a stage guard, with no camera and no
   /// explanation. The user asked to read — so the camera starts itself.
   Future<bool> _ensureLiveForVision({String? reason}) async {
+    if (_closing || !_tabVisible()) return false;
     if (state.stage == LiveStage.live) return true;
     if (state.stage == LiveStage.preparing || state.stage == LiveStage.ending) {
       AppLogger.instance.log('live', 'vision command during ${state.stage.name}: ignored');
@@ -523,129 +551,161 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     return state.stage == LiveStage.live;
   }
 
-  /// Answers the user's own question from the current camera frame — no canned
-  /// script, the model sees what the user sees and answers what was asked.
+  ObjectSearch? _search;
+  Timer? _searchTimer;
+  int _searchTurn = 0;
+  bool get _arabic => _voiceLocale.startsWith('ar');
+
+  void _dropSearch() {
+    _searchTurn++;
+    _searchTimer?.cancel();
+    _searchTimer = null;
+    _search = null;
+  }
+
+  Future<void> findObject(String target) async {
+    if (_closing || isClosed || !_tabVisible() || !ObjectSearch.validTarget(target)) return;
+    if (state.walkingMode || !_vision.hasSceneProvider) {
+      final warning = state.walkingMode
+          ? (_arabic ? 'اقفل وضع المشي الأول عشان تبدأ البحث.' : 'Turn off walking mode before searching.')
+          : (_arabic ? 'البحث محتاج خدمة رؤية متصلة.' : 'Search needs a connected vision service.');
+      _say(warning, priority: true);
+      emit(state.copyWith(notice:state.walkingMode ? 'find_walking' : 'find_offline'));
+      return;
+    }
+    final turn = ++_searchTurn;
+    if (!await _ensureLiveForVision(reason:'find') || turn != _searchTurn ||
+        _closing || isClosed || !_tabVisible() || state.walkingMode) return;
+    _dropSearch();
+    _visionTimer?.cancel();
+    final silence = cancelSpeech(reason:'object search');
+    final search = ObjectSearch(target);
+    _search = search;
+    _lastCapture = -2000;
+    emit(state.copyWith(searchTarget:target, narrationPaused:false,
+        beats:const [], clearNotice:true));
+    _searchTimer = Timer(ObjectSearch.limit, () {
+      if (identical(_search, search)) _finishSearch(ImageRegion.unknown);
+    });
+    _startVisionLoop();
+    await silence;
+    if (identical(search, _search) && !_obscured && _tabVisible()) {
+      _say(_arabic ? 'بدور على $target في الصورة.' : 'Searching the image for $target.', priority:true);
+    }
+  }
+
+  // Stop sampling after a result. Never silently keep uploading general scenes.
+  void _finishSearch(ImageRegion? region, {Stopwatch? frameAge}) {
+    final target = _search?.target;
+    if (target == null || _closing || isClosed || !state.isLive) return;
+    _dropSearch();
+    _visionTimer?.cancel();
+    _resample?.cancel();
+    _invalidateVision();
+    final scene = ++_scene;
+    final message = region == null
+        ? (_arabic ? 'خدمة البحث مش متاحة دلوقتي.' : 'Search is unavailable right now.')
+        : '$target: ${ObjectSearch.location(region, _arabic)}';
+    emit(state.copyWith(searchTarget:'', narrationPaused:true, clearNotice:true,
+      beats:[NarrationBeat(text:message,source:'find',elapsedSeconds:state.elapsed)]));
+    if (!_tabVisible()) return;
+    final age = Stopwatch()..start();
+    _say(message,priority:true,valid:()=>state.isLive && _tabVisible() &&
+        scene==_scene && age.elapsed < const Duration(seconds:3) &&
+        (frameAge == null || frameAge.elapsed < ObjectSearch.frameLimit));
+  }
+
+  Future<void> _searchFrame(ObjectSearch search, Uint8List jpeg, CancelToken token,
+      Stopwatch age, bool Function() current) async {
+    final captureMs = _lastCapture;
+    search.frames++;
+    final region = await _vision.locate(jpeg,search.target,
+        cancelToken:token,prepared:_frames.usesPreview)
+        .timeout(ObjectSearch.frameLimit - age.elapsed);
+    if (!identical(search,_search) || !current()) return;
+    if (region == null || age.elapsed >= ObjectSearch.frameLimit || token.isCancelled) {
+      _finishSearch(null);
+      return;
+    }
+    final confirmed = search.observe(region,captureMs);
+    if (confirmed != null) {
+      _finishSearch(confirmed, frameAge:age);
+    } else if (search.frames >= ObjectSearch.maxFrames) {
+      _finishSearch(ImageRegion.unknown);
+    }
+  }
+
   Future<void> answerQuestion(String question) async {
-    if (question.trim().isEmpty) return;
-    if (!await _ensureLiveForVision(reason: question)) {
-      if (!isClosed) _say(_spoken('vision_unavailable', _voiceLocale));
+    final target = ObjectSearch.requestedTarget(question);
+    if (target != null) return findObject(target);
+    if (question.trim().isNotEmpty) await _queryCamera('ask', question: question);
+  }
+
+  Future<void> explainCurrentFrame() => _queryCamera('explain');
+  Future<void> readCurrentFrame() => _queryCamera('ocr');
+
+  bool _stale(int generation) => isClosed || _closing || !state.isLive ||
+      generation != _visionGeneration;
+
+  // An explicit question takes precedence over background narration. The user
+  // may still request OCR while paused. Never read a result from a previous lens.
+  Future<void> _queryCamera(String tag, {String? question}) async {
+    if (_search != null) await pauseNarration();
+    final before = _visionGeneration;
+    final alreadyLive = state.isLive;
+    if (!await _ensureLiveForVision(reason: tag)) {
+      if (!_closing && !isClosed) _say(_spoken('vision_unavailable', _voiceLocale));
       return;
     }
-    if (isClosed) return;
+    if (_closing || !state.isLive || (alreadyLive && before != _visionGeneration)) return;
+    _invalidateVision();
     final generation = _visionGeneration;
-    final jpeg = await _frames.grab();
-    if (_stale(generation)) return;
-    if (jpeg == null || jpeg.isEmpty) {
-      AppLogger.instance.log('vision', 'question without a frame: "$question"');
-      emit(state.copyWith(notice: 'live_assist_vision_nothing'));
-      _say(_spoken('vision_unavailable', _voiceLocale));
-      return;
+    final token = CancelToken();
+    _inFlight = token;
+    try {
+      await _frames.waitForCamera();
+      if (_stale(generation)) return;
+      if(_obscured){_miss('scene_obscured');return;}
+      final revision = _frames.revision;
+      final preference=_vision.preference;
+      bool current() => !_stale(generation) && revision == _frames.revision && _tabVisible() && preference==_vision.preference;
+      final age = Stopwatch()..start();
+      final jpeg = await _frames.grabDetail();
+      if (!current()) return;
+      if (jpeg == null) {
+        AppLogger.instance.log('vision', 'question without a frame');
+        _miss('camera_unavailable');
+        return;
+      }
+      final limit = Duration(seconds: state.walkingMode ? 2 : tag == 'ocr' ? 20 : 5);
+      if (age.elapsed >= limit) throw TimeoutException('capture expired');
+      final description = await _vision.queryCamera(jpeg, tag: tag, question: question,
+          arabic: _voiceLocale.startsWith('ar'), cancelToken: token).timeout(limit - age.elapsed);
+      if (!current()) return;
+      if (age.elapsed >= limit || !description.hasText || description.source == VisionSource.unavailable ||
+          (tag != 'ocr' && VisionService.unsafeDirection.hasMatch(description.text!))) {
+        _miss('live_assist_vision_nothing');
+        return;
+      }
+      _visionMisses = 0;
+      _scene++;
+      _speechGeneration++;
+      _speech = Future.value();
+      _markSpeaking(false);
+      await _tts.stop();
+      if (!current() || age.elapsed >= limit) return;
+      emit(state.copyWith(beats: [
+        ...state.beats.skip(state.beats.length > 49 ? state.beats.length - 49 : 0),
+        NarrationBeat(text: description.text!, elapsedSeconds: state.elapsed,
+            source: tag, analysisMs:age.elapsedMilliseconds, priority: tag == 'ocr'),
+      ], clearNotice: true));
+      _say(description.text!, valid: () => current() && age.elapsed < limit);
+    } on Object {
+      if (!_stale(generation)) _miss('live_assist_vision_nothing');
+    } finally {
+      token.cancel();
+      if (identical(_inFlight, token)) _inFlight = null;
     }
-    final description = await _vision.ask(
-      jpeg,
-      question: question,
-      arabic: _voiceLocale.startsWith('ar'),
-    );
-    if (_stale(generation)) return;
-    await _speakResult(description, tag: 'ask');
-  }
-
-  /// "اشرح" / "اشرحلي" / "وضح" / "فسر" / "explain": a fuller read of the current
-  /// moment than the automatic narration gives, on demand.
-  ///
-  /// Works whether or not narration is paused: asking to explain one moment must
-  /// not silently restart the continuous loop, and it must not require the loop to
-  /// be running either. Unlike the continuous loop it always grabs a fresh frame,
-  /// so the answer is about what is in front of the user *now*.
-  ///
-  /// From another tab (the tab is mounted but not visible) it only answers if the
-  /// camera is already live: switching the camera on behind the user's back as a
-  /// side effect of a voice phrase would be worse than saying it is not available.
-  Future<void> explainCurrentFrame() async {
-    final visible = _tabVisible();
-    if (!visible && state.stage != LiveStage.live) {
-      AppLogger.instance.log('live', 'explain ignored: camera not live and tab not visible');
-      _say(_spoken('vision_unavailable', _voiceLocale));
-      return;
-    }
-    if (!await _ensureLiveForVision(reason: 'explain')) {
-      if (!isClosed) _say(_spoken('vision_unavailable', _voiceLocale));
-      return;
-    }
-    if (isClosed) return;
-    final generation = _visionGeneration;
-    final jpeg = await _frames.grab();
-    if (_stale(generation)) return;
-    if (jpeg == null || jpeg.isEmpty) {
-      emit(state.copyWith(notice: 'live_assist_vision_nothing'));
-      _say(_spoken('vision_unavailable', _voiceLocale));
-      return;
-    }
-    final description = await _vision.explain(
-      jpeg,
-      arabic: _voiceLocale.startsWith('ar'),
-    );
-    if (_stale(generation)) return;
-    await _speakResult(description, tag: 'explain');
-  }
-
-  /// True when a stop/pause happened (or the cubit closed) while an answer was in
-  /// flight: the result is stale and must not be spoken.
-  bool _stale(int generation) {
-    if (isClosed) return true;
-    if (generation != _visionGeneration) {
-      AppLogger.instance.log('vision', 'in-flight answer dropped (stopped by the user)');
-      return true;
-    }
-    return false;
-  }
-
-  /// "اقرأ النص": high-res frame → OCR → spoken, with the raw text kept on screen.
-  Future<void> readCurrentFrame() async {
-    if (!await _ensureLiveForVision(reason: 'read')) {
-      if (!isClosed) _say(_spoken('vision_unavailable', _voiceLocale));
-      return;
-    }
-    if (isClosed) return;
-    final generation = _visionGeneration;
-    final jpeg = await _frames.grab();
-    if (_stale(generation)) return;
-    if (jpeg == null || jpeg.isEmpty) {
-      emit(state.copyWith(notice: 'live_assist_vision_nothing'));
-      _say(_spoken('vision_unavailable', _voiceLocale));
-      return;
-    }
-    final description = await _vision.readText(jpeg);
-    if (_stale(generation)) return;
-    await _speakResult(description, tag: 'ocr');
-  }
-
-  /// Speaks a vision result, or says out loud that it could not be produced —
-  /// a silent failure is indistinguishable from a broken feature.
-  Future<void> _speakResult(VisionDescription description, {required String tag}) async {
-    if (description.hasText) {
-      emit(state.copyWith(
-        beats: [
-          ...state.beats,
-          NarrationBeat(
-            text: description.text!,
-            elapsedSeconds: state.elapsed,
-            source: tag,
-            priority: tag == 'ocr',
-          ),
-        ],
-        clearNotice: true,
-      ));
-      await cancelSpeech(reason: 'new $tag answer');
-      _say(description.text!);
-      return;
-    }
-    AppLogger.instance.log(
-      'vision',
-      '$tag produced nothing (${description.note ?? description.source.name})',
-    );
-    emit(state.copyWith(notice: 'live_assist_vision_nothing'));
-    _say(_spoken('vision_unavailable', _voiceLocale));
   }
 
   /// Locale narration should use: the selected voice's language when the user
@@ -664,15 +724,16 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     'en': {
       'voice_preview':
           'Hi, this is your assistant. I will describe what is around you as we go.',
-      'started': 'Live Assist is running. I will describe what is in front of you.',
-      'mic_unavailable': 'Microphone permission not granted. Running in simulation.',
+      'started': 'Starting camera.',
+      'mic_unavailable': 'Microphone unavailable.',
       'mic_on': 'Microphone live.',
       'mic_off': 'Microphone muted.',
       'ended': 'Live Assist session ended.',
       'language_set': 'English voice enabled.',
       'vision_unavailable':
           'I could not analyse the picture just now. I will try again.',
-      'walking_on': 'Walking and navigation mode is on.',
+      'walking_unavailable': 'Walking alerts require a connected vision provider.',
+      'walking_on': 'Walking mode selected. Never rely on these alerts alone.',
       'walking_off': 'Walking mode is off.',
       'listening_on': 'Microphone open. Talk to me any time.',
       'listening_off': 'Microphone closed.',
@@ -685,14 +746,15 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     // different, colder assistant.
     'ar': {
       'voice_preview': 'أهلاً، أنا مساعدك. هقولك اللي حواليك وانت ماشي.',
-      'started': 'تمام، المساعد شغال. هقولك اللي قدامك على طول.',
-      'mic_unavailable': 'مش مسموح للميكروفون. هشتغل معاك بالسيموليشن دلوقتي.',
+      'started': 'بشغّل الكاميرا.',
+      'mic_unavailable': 'الميكروفون مش متاح.',
       'mic_on': 'الميكروفون شغال.',
       'mic_off': 'قفلت الميكروفون.',
       'ended': 'خلصت الجلسة. لو احتاجتني قوللي.',
       'language_set': 'شغلتلك الصوت العربي.',
       'vision_unavailable': 'مش عارف أقرا الصورة دلوقتي. هجرب تاني.',
-      'walking_on': 'شغلتلك وضع المشي، خلي بالك وأنا معاك',
+      'walking_unavailable': 'تنبيهات المشي مش متاحة. محتاج خدمة رؤية متصلة.',
+      'walking_on': 'شغلتلك وضع المشي. ما تعتمدش على التنبيهات لوحدها.',
       'walking_off': 'وقفت وضع المشي',
       'listening_on': 'الميكروفون مفتوح، اتكلم معايا وقت ما تحب.',
       'listening_off': 'قفلت الميكروفون.',
@@ -707,26 +769,25 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     return _spokenL10n[lang]?[key] ?? _spokenL10n['en']?[key] ?? key;
   }
 
-  LiveAssistEngine? _engine;
-  StreamSubscription<LiveSessionEvent>? _eventSub;
-  StreamSubscription<NarrationBeat>? _beatSub;
+  int _session = 0;
+  bool _closing = false;
+  CancelToken? _inFlight;
+  int _scene = 0;
+
+  void _invalidateVision() {
+    _memory.clear();
+    _visionGeneration++;
+    _inFlight?.cancel();
+    _inFlight = null;
+  }
+
   Timer? _ticker;
 
   /// Scene-analysis loop: every tick grabs a frame, asks the vision service what
   /// is in it, and speaks the answer. This is what replaced the canned script.
   Timer? _visionTimer;
   int _visionMisses = 0;
-  bool _visionBusy = false;
-  String? _sessionId;
-
-  /// Last Walking Mode line + when it was spoken, so a persistent hazard is
-  /// re-announced on a slower cadence instead of every frame.
-  String? _lastWalkingLine;
-  DateTime? _lastWalkingAt;
-
-  /// Last automatic narration line, so an unchanged scene is not re-spoken every
-  /// tick (repeat suppression in normal mode; Walking Mode has its own).
-  String? _lastSpokenLine;
+  final _memory = SceneMemory();
 
   /// Walking & Navigation Mode: hazard-focused narration, tighter sampling, and a
   /// gentle chime + haptic before every warning.
@@ -735,11 +796,19 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// at the screen. The mode is deliberately not persisted: it starts off each
   /// launch, so narration never silently switches to hazard-only rules.
   Future<void> toggleWalkingMode() async {
+    if (_search != null) {
+      _dropSearch();
+      unawaited(cancelSpeech(reason:'switch to walking'));
+      emit(state.copyWith(searchTarget:''));
+    }
     final next = !state.walkingMode;
+    if (next && !_vision.hasSceneProvider) {
+      emit(state.copyWith(notice: 'walking_unavailable'));
+      _say(_spoken('walking_unavailable', _voiceLocale));
+      return;
+    }
+    _invalidateVision();
     emit(state.copyWith(walkingMode: next));
-    _lastWalkingLine = null;
-    _lastWalkingAt = null;
-    _lastSpokenLine = null;
     if (next) {
       // Warm the tone generator now so the first hazard does not wait on it.
       unawaited(_chime.init());
@@ -750,10 +819,10 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     AppLogger.instance.log(
       'live',
       'walking mode ${next ? 'ON' : 'OFF'} (interval '
-          '${(next ? _walkingInterval : _normalInterval).inMilliseconds} ms)',
+          '${_visionInterval.inMilliseconds} ms)',
     );
     if (state.stage == LiveStage.live) _startVisionLoop();
-    _say(next ? _spoken('walking_on', _voiceLocale) : _spoken('walking_off', _voiceLocale));
+    _say(_spoken(next ? 'walking_on' : 'walking_off', _voiceLocale));
   }
 
   void _loadPreferences() {
@@ -771,13 +840,14 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
 
   Future<void> loadVoices() async {
     final result = await _repo.voices();
+    if (isClosed || _closing) return;
     result.fold(
       (failure) => emit(state.copyWith(failure: failure)),
       (voices) => emit(state.copyWith(
             voices: voices,
             // Default to an Arabic voice: `firstOrNull` used to pick Aria (en),
             // which silently pushed the whole narration into English.
-            selectedVoiceId: state.selectedVoiceId ??
+            selectedVoiceId: voices.isEmpty ? null : state.selectedVoiceId ??
                 voices
                     .firstWhere(
                       (voice) => voice.language.startsWith('ar'),
@@ -797,17 +867,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     AppLogger.instance.log('live', 'voice=$voiceId locale=$locale');
     await _prefs.setNarrationLanguage(locale);
     _tts.setDefaultLocale(locale);
-    final result = await _repo.onboardingSpeech(voiceId);
-    result.fold(
-      (_) => _tts.speak(
-        'live_assist_voice_preview'.replaceAll('_', ' '),
-        localeCode: locale,
-      ),
-      (_) => _tts.speak(
-        _spoken('voice_preview', locale),
-        localeCode: locale,
-      ),
-    );
+    await _tts.announce(_spoken('voice_preview', locale), localeCode: locale);
   }
 
   Future<void> setPersonality(String personality) async {
@@ -832,315 +892,307 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     _say(_spoken('language_set', language), locale: language);
   }
 
-  /// Starts a session: permission floor → token → engine connect → mic publish.
-  ///
-  /// Anything that can be absent on a real device (microphone permission, the
-  /// native keep-alive services, screen-capture consent) degrades to the local
-  /// simulation with a [LiveAssistState.notice] instead of aborting the session,
-  /// and any unexpected throw is converted into a failure state so the button can
-  /// never leave the UI stuck on "connecting".
   Future<void> startSession({bool screenShare = false}) async {
-    if (state.stage == LiveStage.live || state.stage == LiveStage.preparing) return;
-    emit(state.copyWith(
-      stage: LiveStage.preparing,
-      clearFailure: true,
-      clearNotice: true,
-      beats: const [],
-      events: const [],
-    ));
-
+    if (_closing || isClosed || state.isLive || state.stage == LiveStage.preparing ||
+        state.stage == LiveStage.ending) return;
+    _obscured=false;
+    final session = ++_session;
+    _invalidateVision();
+    _speechGeneration++;
+    emit(state.copyWith(stage: LiveStage.preparing, elapsed: 0, micOn: false,
+        narrationPaused: false, clearFailure: true, clearNotice: true,
+        clearRecording: true, beats: const [], events: const []));
     try {
-      // 1. Permission floor. Ask before touching any native service that needs it:
-      //    a `microphone` foreground service started without RECORD_AUDIO is
-      //    rejected by Android 14+ and would otherwise take the process down.
-      final micGranted = await _permissions.ensureMicrophone();
-      if (!micGranted) {
-        AppLogger.instance.log('live', 'microphone permission denied — keeping UI usable');
-        emit(state.copyWith(notice: 'live_assist_microphone_unavailable'));
-      }
-      await _permissions.ensureNotifications();
-
-      // 2. Session token handshake.
-      _sessionId = 'session_${DateTime.now().millisecondsSinceEpoch}';
-      final result = await _repo.token(sessionId: _sessionId!, screenShare: screenShare);
-      if (result.isLeft()) {
-        result.fold(
-          (failure) => emit(state.copyWith(stage: LiveStage.failed, failure: failure)),
-          (_) {},
-        );
-        return;
-      }
-      final credentials = result.getOrElse(
-        () => const LiveKitCredentials(token: '', url: '', roomName: ''),
-      );
-
-      // 3. Native keep-alives are best-effort: the simulated engine never depends
-      //    on them, so a refusal must not stop the session.
-      if (micGranted) {
-        final audioService = await _bridge.startAudioRecordingService();
-        if (!audioService) {
-          final reason = await _bridge.audioServiceLastError();
-          AppLogger.instance.log('live', 'mic foreground service unavailable ($reason)');
-        }
-      }
-      await _bridge.enableAec();
-      await _bridge.enableNoiseSuppressor();
-
-      // 4. Transport (local simulation by default, SFU engine when wired).
-      final engine = SimulatedLiveAssistEngine(
-        _tts,
-        personality: state.personality,
-        speed: state.speed,
-        language: _voiceLocale,
-      );
-      _engine = engine;
-
-      _eventSub = engine.events.listen(_onEvent);
-      _beatSub = engine.beats.listen((beat) {
-        if (isClosed) return;
-        // Once the camera is feeding frames the canned scene script is dead
-        // weight: the narration comes from the frames the user is actually
-        // pointing at (see _analyseFrame).
-        if (beat.source == 'scene' && _frames.isAttached) {
-          AppLogger.instance.log('live', 'scripted beat skipped (live vision active)');
-          return;
-        }
-        final beats = [...state.beats, beat];
-        emit(state.copyWith(beats: beats));
-        // Speech is the primary output for this feature: every narration beat is
-        // spoken, not just the priority ones (a blind user cannot read the feed).
-        //
-        // Through `_say`, not the TTS directly: `_say` sets the speaking flag, and
-        // without it BargeInPolicy never sees the assistant as talking, so a user
-        // could not interrupt a scripted narration line at all.
-        _say(beat.text, priority: beat.priority);
-      });
-
-      await engine.connect(
-        roomName: credentials.roomName,
-        token: credentials.token,
-        url: credentials.url,
-      );
-      await engine.startMicrophone();
-
-      if (screenShare) {
-        await _startScreenShareInternal();
-      }
-
-      _ticker?.cancel();
+      final mic = await _permissions.ensureMicrophone()
+          .timeout(const Duration(seconds: 30), onTimeout: () => false);
+      if (session != _session) return;
+      emit(state.copyWith(stage: LiveStage.live, micOn: mic,
+          notice: screenShare ? 'live_feature_unavailable' :
+              mic ? null : 'live_assist_microphone_unavailable'));
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) emit(state.copyWith(elapsed: state.elapsed + 1));
+        if (session == _session && !isClosed) emit(state.copyWith(elapsed: state.elapsed + 1));
       });
-
+      _say(_spoken(mic ? 'started' : 'mic_unavailable', _voiceLocale), priority: true);
       _startVisionLoop();
-
-      // Barge-in plumbing: echo cancellation so the mic does not hear the
-      // assistant's own voice, then open the microphone. Both are best-effort —
-      // a session without barge-in still narrates.
-      unawaited(_bridge.enableAec());
-      unawaited(_bridge.enableNoiseSuppressor());
-      unawaited(_startListening());
-
-      emit(state.copyWith(stage: LiveStage.live, micOn: micGranted));
-      // Speak the state change: for a blind user the spoken channel *is* the UI.
-      _say(
-        micGranted
-            ? _spoken('started', _voiceLocale)
-            : _spoken('mic_unavailable', _voiceLocale),
-      );
-      AppLogger.instance.log(
-        'live',
-        'session started ($_sessionId) mic=${micGranted ? 'on' : 'simulated'} '
-            'room=${credentials.roomName.isEmpty ? 'local' : credentials.roomName}',
-      );
+      if (mic) unawaited(_startListening());
     } on Object catch (error, stack) {
+      if (session != _session) return;
       AppLogger.instance.error('live', error, stack);
       await _teardown();
-      emit(state.copyWith(
-        stage: LiveStage.failed,
-        failure: const ServerFailure('Live Assist could not start'),
-      ));
+      if (session != _session) return;
+      emit(state.copyWith(stage: LiveStage.failed,
+          failure: const ServerFailure('تعذر بدء المساعدة المباشرة')));
+      _say(_spoken('vision_unavailable', _voiceLocale));
     }
   }
 
-  /// Runs the camera's frames through vision analysis while the session is live.
-  ///
-  /// Cadence is deliberately slow (~2.8 s): `takePicture()` is a full capture, and
-  /// a blind user needs time to hear each sentence before the next one starts.
-  /// Walking Mode tightens it to ~1.8 s so a hazard is caught before the next
-  /// step; the overlap guard still prevents a slow round-trip from piling up.
-  static const Duration _normalInterval = Duration(milliseconds: 2800);
-  static const Duration _walkingInterval = Duration(milliseconds: 1800);
+  static const _normalInterval = Duration(milliseconds: 1500);
+  static const _walkingInterval = Duration(milliseconds: 900);
 
-  /// A persistent hazard is re-announced on this cadence — repeating a warning
-  /// every frame would drown out the next real one.
-  static const Duration _walkingRepeat = Duration(seconds: 6);
+  static Duration samplingInterval({required bool walking,required bool searching, required bool saveData}) {
+    if(walking)return _walkingInterval;
+    if(searching || !saveData)return _normalInterval;
+    return const Duration(seconds:4);
+  }
+  Duration get _visionInterval => samplingInterval(walking:state.walkingMode,
+    searching:_search!=null,saveData:_prefs.saveData);
 
-  Duration get _visionInterval =>
-      state.walkingMode ? _walkingInterval : _normalInterval;
+  void cameraSuspended() {
+    if (_closing || isClosed || !state.isLive) return;
+    _obscured=false;
+    final searching = _search != null;
+    _dropSearch();
+    _visionTimer?.cancel();
+    unawaited(cancelSpeech(reason: 'camera suspended'));
+    // A hidden tab may be in the middle of a widget rebuild.
+    scheduleMicrotask(() {
+      if (searching && !_closing && state.isLive && _search == null) {
+        emit(state.copyWith(searchTarget:'', narrationPaused:true));
+      }
+      if (!_closing && state.isLive && !_frames.isAttached) {
+        emit(state.copyWith(beats: const [], notice: 'camera_unavailable'));
+      }
+    });
+  }
+
+  bool _obscured=false;
+  final _clock=Stopwatch()..start();
+  int _lastCapture=-5000;
+  int _lastObjectCue=-6000;
+  Timer? _resample;
+
+  /// A fresh orientation, a large sustained visual change, or an unusable
+  /// preview invalidates both network results and audio already queued.
+  void sceneEvent(SceneEvent event){
+    if(isClosed || _closing || !state.isLive || !_tabVisible() || event==SceneEvent.unchanged)return;
+    _search?.resetCandidate();
+    _obscured=event==SceneEvent.obscured;
+    _resample?.cancel();
+    final interrupt = _visualSpeech;
+    _scene++;
+    _visionMisses=0;
+    if(interrupt){
+      unawaited(cancelSpeech(reason:'preview changed'));
+    } else {
+      // Invalidate queued descriptions without cutting off a control prompt.
+      _invalidateVision();
+    }
+    if(_obscured && !state.narrationPaused){_miss('scene_obscured');return;}
+    emit(state.copyWith(beats:const [],clearNotice:true));
+    if(state.narrationPaused)return;
+    // Debounce camera pans without triggering an upload for each movement.
+    final wait=(_visionInterval.inMilliseconds-(_clock.elapsedMilliseconds-_lastCapture)).clamp(100,_visionInterval.inMilliseconds).toInt();
+    _resample=Timer(Duration(milliseconds:wait),()=>unawaited(_analyseFrame()));
+  }
+
+  /// Independent of cloud latency. A tracked image region is NOT proof of
+  /// proximity, danger or a clear path; report only its location in the frame.
+  void localObject(){
+    if(isClosed || _closing || !state.isLive || !_tabVisible() || !_frames.usesPreview ||
+        _obscured || state.narrationPaused || !state.walkingMode || _speaking ||
+        _clock.elapsedMilliseconds-_lastObjectCue<5000)return;
+    _lastObjectCue=_clock.elapsedMilliseconds;
+    final rev=_frames.revision;
+    final scene=_scene;
+    final observed=_lastObjectCue;
+    final text=_voiceLocale.startsWith('ar')?'جسم في نص الصورة. البُعد مش معروف.':'Object in the center of the image. Distance unknown.';
+    unawaited(_vibration.wave(const [0,40]));
+    _say(text,priority:true,valid:()=>scene==_scene && state.isLive && state.walkingMode && !_obscured &&
+        !state.narrationPaused && rev==_frames.revision && _clock.elapsedMilliseconds-observed<900);
+  }
+
+  void cameraReady() {
+    if (_closing || isClosed || !state.isLive || state.narrationPaused) return;
+    _memory.clear();
+    _search?.resetCandidate();
+    _lastCapture=-5000;
+    _lastObjectCue=-6000;
+    _startVisionLoop();
+  }
+
+  void cameraUnavailable() {
+    if (_closing || isClosed || !state.isLive || state.narrationPaused) return;
+    _visionTimer?.cancel();
+    _invalidateVision();
+    _miss('camera_unavailable');
+  }
+
+  void _miss(String key) {
+    if (_search != null) {
+      _dropSearch();
+      _visionTimer?.cancel();
+      emit(state.copyWith(searchTarget:'', narrationPaused:true));
+    }
+    _memory.clear();
+    _scene++;
+    if (_visionMisses++ > 0 && state.notice == key) return;
+    if (_visualSpeech) {
+      _speechGeneration++;
+      _markSpeaking(false);
+      _speech = Future.value();
+      unawaited(_tts.stop());
+    }
+    emit(state.copyWith(notice: key, beats: const []));
+    _say(key=='scene_obscured'
+        ? (_voiceLocale.startsWith('ar')?'الصورة مش واضحة. راجع الإضاءة وعدسة الكاميرا.':'Image unclear. Check the lighting and lens.')
+        : key == 'camera_unavailable'
+        ? (_voiceLocale.startsWith('ar') ? 'مش شايف دلوقتي. اتأكد من الكاميرا.' : 'Camera unavailable.')
+        : key == 'walking_unavailable'
+            ? _spoken('walking_unavailable', _voiceLocale)
+            : _spoken('vision_unavailable', _voiceLocale),
+        priority: true, valid: () => _visionMisses > 0 && state.isLive);
+  }
 
   void _startVisionLoop() {
     _visionTimer?.cancel();
-    _visionMisses = 0;
-    // First look quickly (the user just went live and expects feedback), then
-    // settle into the steady cadence. Walking Mode looks sooner — the user may
-    // already be moving.
-    unawaited(Future<void>.delayed(
-      state.walkingMode ? const Duration(milliseconds: 600) : const Duration(milliseconds: 1200),
-      _analyseFrame,
-    ));
-    _visionTimer = Timer.periodic(
-      _visionInterval,
-      (_) => unawaited(_analyseFrame()),
-    );
-  }
-
-  /// Walking Mode is hazard-only: a clear-path line is spoken once and then stays
-  /// silent until the scene actually changes, and a hazard that persists is
-  /// repeated only every [_walkingRepeat]. Without this the user hears "the path
-  /// is clear" (or the same warning) every 1.8 s, which buries the real hazards.
-  bool _shouldAnnounceWalking(String text, ProximityLevel proximity) {
-    final changed = text != _lastWalkingLine;
-    final due = _lastWalkingAt == null ||
-        DateTime.now().difference(_lastWalkingAt!) >= _walkingRepeat;
-    final hazard = proximity != ProximityLevel.none;
-    final announce = changed || (hazard && due);
-    if (announce) {
-      _lastWalkingLine = text;
-      _lastWalkingAt = DateTime.now();
-    } else {
-      AppLogger.instance.log(
-        'vision',
-        'walking: repeat suppressed (${proximity.name}) $text',
-      );
-    }
-    return announce;
-  }
-
-  /// One vision tick: grab a frame, describe it, speak it.
-  Future<void> _analyseFrame() async {
-    if (state.stage != LiveStage.live) return;
-    // Paused by the user ("توقف"): no sampling, no speaking, no quota burn.
     if (state.narrationPaused) return;
-    // One request at a time. A cloud round-trip can be slower than the timer, and
-    // overlapping calls would analyse frames the user has already walked past
-    // (and burn quota doubling up on the same scene).
-    if (_visionBusy) {
-      AppLogger.instance.log('vision', 'cycle skipped (previous request pending)');
+    _visionMisses = 0;
+    if (_obscured) _miss('scene_obscured');
+    if (state.narrationPaused) return;
+    if (_frames.isAttached) unawaited(_analyseFrame());
+    _visionTimer = Timer.periodic(_visionInterval, (timer) {
+      if (!_frames.isAttached && timer.tick * _visionInterval.inMilliseconds < 4500) return;
+      unawaited(_analyseFrame());
+    });
+  }
+
+  /// One round trip at a time. Age includes capture, upload and the speech
+  /// queue. Cancelling Dio also frees the next tick after a stalled connection.
+  Future<void> _analyseFrame() async {
+    if (_closing || isClosed || !state.isLive || !_tabVisible() || state.narrationPaused || _inFlight != null || _obscured) return;
+    if (_frames.usesPreview && _clock.elapsedMilliseconds-_lastCapture < _visionInterval.inMilliseconds-50)return;
+    if (!_frames.isAttached) {
+      cameraUnavailable();
       return;
     }
-    _visionBusy = true;
     final generation = _visionGeneration;
+    final revision = _frames.revision;
+    final walking = state.walkingMode;
+    final preference=_vision.preference;
+    // Let a general description reach the speaker before replacing its scene.
+    // Alerts keep sampling even during playback.
+    if (!walking && _visualSpeech) return;
+    if (walking && !_vision.hasSceneProvider) {
+      emit(state.copyWith(walkingMode: false));
+      _miss('walking_unavailable');
+      return;
+    }
+    _lastCapture=_clock.elapsedMilliseconds;
+    final search = _search;
+    if (search != null && search.frames >= ObjectSearch.maxFrames) {
+      _finishSearch(ImageRegion.unknown);
+      return;
+    }
+    final limit = search != null ? ObjectSearch.frameLimit : Duration(seconds: walking ? 2 : 5);
+    final age = Stopwatch()..start();
+    final token = CancelToken();
+    _inFlight = token;
+    bool current() => !_stale(generation) && preference==_vision.preference && _frames.revision == revision && _frames.isAttached && _tabVisible();
+    final deadline = Timer(limit, () => token.cancel('expired frame'));
     try {
       final jpeg = await _frames.grab();
-      if (jpeg == null || _stale(generation)) return;
+      if (!current()) return;
+      if (jpeg == null || age.elapsed >= limit) {
+        _miss('camera_unavailable');
+        return;
+      }
       final arabic = _voiceLocale.startsWith('ar');
-      final description = await _vision.describe(
-        jpeg,
-        arabic: arabic,
-        walking: state.walkingMode,
-      );
-      if (_stale(generation) || state.stage != LiveStage.live) return;
-      if (description.hasText) {
-        _visionMisses = 0;
-        final text = description.text!;
-        if (state.walkingMode && !_shouldAnnounceWalking(text, description.proximity)) {
-          return;
-        }
-        // The same scene re-described every 2.8 s is noise, not narration: a
-        // blind user hears the identical sentence again and again and loses the
-        // one that mattered. Only a changed description is spoken again (hazards
-        // in Walking Mode have their own repeat cadence above).
-        if (!state.walkingMode && text == _lastSpokenLine) {
-          AppLogger.instance.log('vision', 'repeat suppressed: $text');
-          return;
-        }
-        _lastSpokenLine = text;
-        emit(state.copyWith(
-          beats: [
-            ...state.beats,
-            NarrationBeat(
-              text: text,
-              elapsedSeconds: state.elapsed,
-              source: 'vision',
-              priority: _soundsUrgent(text) || description.proximity != ProximityLevel.none,
-            ),
-          ],
-          clearNotice: true,
-        ));
-        // Straight into the voice queue: text on screen is useless to a blind user.
-        _sayWithAlert(text, description.proximity);
+      if (search != null) {
+        await _searchFrame(search,jpeg,token,age,current);
+        return;
+      }
+      // Reserve time for device labels if a cloud request stalls in auto mode.
+      final canFallback = !walking && _vision.hasSceneProvider &&
+          _vision.preference == VisionProviderPreference.auto;
+      final budget = limit - age.elapsed;
+      final captured=age.elapsedMilliseconds;
+      final request = _vision.describe(jpeg, arabic: arabic, walking: walking,
+          prepared:_frames.usesPreview, cancelToken: token);
+      final result = await (canFallback
+          ? request.timeout(budget - const Duration(seconds: 1), onTimeout: () {
+              token.cancel('local fallback');
+              if (!current() || _vision.preference != VisionProviderPreference.auto) {
+                return const VisionDescription(source: VisionSource.unavailable);
+              }
+              return _vision.localLabels(jpeg, arabic: arabic);
+            })
+          : request).timeout(budget);
+      if (!current()) return;
+      if (!result.hasText || result.source == VisionSource.unavailable ||
+          (walking && result.source != VisionSource.remote) || age.elapsed >= limit) {
+        _miss('live_assist_vision_nothing');
+        return;
+      }
+      _visionMisses = 0;
+      final urgent = _soundsUrgent(result.text!) || result.proximity != ProximityLevel.none;
+      final update = _memory.observe(result.text!,
+          nowMs: _clock.elapsedMilliseconds, urgent: urgent, walking: walking,
+          scope: '$revision/$_voiceLocale/$preference/${result.source}/${result.proximity}');
+      if (update == null) return;
+      final text = update.line;
+      final scene = ++_scene;
+      emit(state.copyWith(beats: [
+        ...state.beats.skip(state.beats.length > 49 ? state.beats.length - 49 : 0),
+        NarrationBeat(text: text, elapsedSeconds: state.elapsed,
+            source: result.source.name, analysisMs:age.elapsedMilliseconds,
+            priority: urgent),
+      ], clearNotice: true));
+      AppLogger.instance.log('vision', '${result.source.name}: capture=${captured}ms analysis=${age.elapsedMilliseconds-captured}ms');
+      bool valid() {
+        if (!current() || scene != _scene) return false;
+        return age.elapsed < limit;
+      }
+      if (urgent && result.proximity == ProximityLevel.none) {
+        _say(text,priority:true,valid:valid,update:update);
       } else {
-        _visionMisses++;
-        AppLogger.instance.log(
-          'vision',
-          'no description this frame (${description.note ?? description.source.name})',
-        );
-        // Notice + one spoken line, not a stream of them: a network hiccup must
-        // never turn into a wall of chatter, and it must never kill the session.
-        if (_visionMisses == 2) {
-          emit(state.copyWith(notice: 'live_assist_vision_nothing'));
-          _say(_spoken('vision_unavailable', _voiceLocale));
+        _sayWithAlert(update, result.proximity, valid);
+      }
+    } on Object {
+      if (current()) {
+        if (search != null) {
+          _finishSearch(null);
+        } else {
+          _miss('live_assist_vision_nothing');
         }
       }
     } finally {
-      _visionBusy = false;
+      deadline.cancel();
+      token.cancel();
+      if (identical(token, _inFlight)) _inFlight = null;
     }
   }
 
-  bool _soundsUrgent(String text) =>
-      text.contains('احترس') || text.contains('Careful') || text.contains('watch');
+  static final _warning = RegExp(
+    r'احترس|انتبه|خلي بالك|تحذير|خطر|\b(?:careful|watch out|warning|danger)\b',
+    caseSensitive: false,
+  );
+  bool _soundsUrgent(String text) => _warning.hasMatch(text);
 
   /// Releases everything a session may have acquired. Safe to call repeatedly and
   /// safe after a partial failure (each step is optional).
   Future<void> _teardown() async {
+    _dropSearch();
+    _resample?.cancel();
     _visionTimer?.cancel();
     _visionTimer = null;
     _visionMisses = 0;
-    // Close the ear first: a recogniser left running after a session keeps the
-    // microphone hot and can deliver stray phrases into the next one.
+    final ownMic = !_globalMicOwns();
+    if (ownMic) _stt.onResult = null;
+    _ticker?.cancel();
+    _ticker = null;
+    await cancelSpeech(reason: 'session ended').timeout(const Duration(seconds: 2), onTimeout: () {});
     try {
-      await _stt.stop();
+      if (ownMic) await _stt.stop().timeout(const Duration(seconds: 2));
     } on Object catch (e) {
       AppLogger.instance.log('stt', 'stop on teardown failed: $e');
     }
-    if (!isClosed) emit(state.copyWith(listening: false, narrationPaused: false));
-    _ticker?.cancel();
-    _ticker = null;
-    await _beatSub?.cancel();
-    _beatSub = null;
-    await _eventSub?.cancel();
-    _eventSub = null;
     try {
-      await _engine?.dispose();
-    } on Object catch (e) {
-      AppLogger.instance.log('live', 'engine dispose failed: $e');
-    }
-    _engine = null;
-    try {
-      await _bridge.disableAec();
-      await _bridge.disableNoiseSuppressor();
-      await _bridge.stopScreenShareService();
-      await _bridge.stopAudioRecordingService();
+      await Future.wait([
+        _bridge.disableAec(), _bridge.disableNoiseSuppressor(),
+        _bridge.stopScreenShareService(), _bridge.stopAudioRecordingService(),
+      ]).timeout(const Duration(seconds: 2));
     } on Object catch (e) {
       AppLogger.instance.log('live', 'native teardown failed: $e');
-    }
-  }
-
-  void _onEvent(LiveSessionEvent event) {
-    final events = [...state.events, event];
-    switch (event.type) {
-      case LiveSessionEventType.uplinkDegraded:
-        emit(state.copyWith(events: events, degraded: true));
-      case LiveSessionEventType.uplinkRecovered:
-        emit(state.copyWith(events: events, degraded: false));
-      case LiveSessionEventType.timeout:
-      case LiveSessionEventType.limitReached:
-        emit(state.copyWith(events: events, stage: LiveStage.failed));
-      case LiveSessionEventType.ended:
-        emit(state.copyWith(events: events));
-      default:
-        emit(state.copyWith(events: events));
     }
   }
 
@@ -1154,89 +1206,31 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
         emit(state.copyWith(notice: 'live_assist_microphone_unavailable'));
         return;
       }
-      final started = await _bridge.startAudioRecordingService();
-      // Only claim the notice is resolved when the microphone service really came up.
-      emit(state.copyWith(clearNotice: started));
-    } else {
-      await _bridge.stopAudioRecordingService();
     }
-    await _engine?.setMicrophoneEnabled(next);
-    emit(state.copyWith(micOn: next));
-    _say(next ? _spoken('mic_on', _voiceLocale) : _spoken('mic_off', _voiceLocale));
+    if (!state.isLive || _closing) return;
+    if (state.listening != next) await toggleListening();
+    if (!state.isLive || _closing) return;
+    emit(state.copyWith(micOn: state.listening));
   }
 
   Future<void> toggleScreenShare() async {
-    if (state.screenSharing) {
-      await _bridge.stopScreenShareService();
-      await _engine?.stopScreenShare();
-      emit(state.copyWith(screenSharing: false, clearNotice: true));
-    } else {
-      await _startScreenShareInternal();
-    }
+    emit(state.copyWith(screenSharing: false, notice: 'live_feature_unavailable'));
   }
 
-  /// Screen capture needs a MediaProjection consent token on Android 14+; when the
-  /// OS refuses the typed foreground service we keep the simulated share running
-  /// and say so, instead of failing the whole session.
-  Future<void> _startScreenShareInternal() async {
-    final started = await _bridge.startScreenShareService();
-    await _engine?.startScreenShare();
-    final reason = started ? null : await _bridge.screenShareLastError();
-    AppLogger.instance.log(
-      'live',
-      'screen share native=$started${reason == null ? '' : ' ($reason)'}',
-    );
-    emit(state.copyWith(
-      screenSharing: true,
-      notice: started ? null : 'live_assist_screen_share_simulated',
-      clearNotice: started,
-    ));
-  }
-
-  Future<void> toggleGlassesVideo() async {
-    if (state.glassesVideo) {
-      await _engine?.stopGlassesVideo();
-      emit(state.copyWith(glassesVideo: false));
-      return;
-    }
-    await _engine?.startGlassesVideo();
-    emit(state.copyWith(glassesVideo: true));
-  }
-
-  Future<void> startRecording() async {
-    final sessionId = _sessionId;
-    if (sessionId == null) return;
-    final result = await _repo.startRecording(sessionId);
-    result.fold(
-      (failure) => emit(state.copyWith(failure: failure)),
-      (recording) => emit(state.copyWith(recording: recording)),
-    );
-  }
-
-  Future<void> stopRecording() async {
-    final recording = state.recording;
-    if (recording == null) return;
-    final result = await _repo.endRecording(recording.id);
-    result.fold(
-      (failure) => emit(state.copyWith(failure: failure)),
-      (finished) => emit(state.copyWith(recording: finished)),
-    );
-  }
-
-  /// Ends the session, tears down native resources and finalises the recording.
   Future<void> endSession() async {
-    if (state.stage == LiveStage.ending) return;
+    if (_closing || state.stage == LiveStage.ending || state.stage == LiveStage.ended) return;
+    final session = ++_session;
     emit(state.copyWith(stage: LiveStage.ending));
     await _teardown();
-    await _tts.stop();
-    await stopRecording();
-    emit(state.copyWith(stage: LiveStage.ended, screenSharing: false, glassesVideo: false));
-    AppLogger.instance.log('live', 'session ended after ${state.elapsedLabel}');
+    if (session != _session) return;
+    emit(state.copyWith(stage: LiveStage.ended, listening: false, micOn: false,
+        narrationPaused: false, searchTarget:'', clearNotice: true, beats: const []));
     _say(_spoken('ended', _voiceLocale));
   }
 
   Future<void> reset() async {
     await endSession();
+    if (_closing) return;
     emit(const LiveAssistState());
     _loadPreferences();
   }
@@ -1245,8 +1239,9 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
 
   @override
   Future<void> close() async {
+    _closing = true;
+    _session++;
     await _teardown();
-    unawaited(_stt.dispose());
     return super.close();
   }
 }

@@ -1,3 +1,4 @@
+import '../../../../core/services/speech_service.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -5,6 +6,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injector.dart';
 import '../../../../core/cubit/dev_mode_cubit.dart';
 import '../../../../core/services/analytics_service.dart';
@@ -45,17 +47,20 @@ class NavBarScreen extends StatefulWidget {
   State<NavBarScreen> createState() => _NavBarScreenState();
 }
 
-class _NavBarScreenState extends State<NavBarScreen> {
+class _NavBarScreenState extends State<NavBarScreen>
+    with WidgetsBindingObserver {
+  bool _background = false;
   int _index = 0;
   StreamSubscription<String>? _shareSub;
   final _bridge = getIt<PlatformBridge>();
 
-  /// Mirrors the global controller so the indicator stays honest.
-  bool _listening = false;
+  bool _switchingMic = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (AppConfig.standalone) _index = 2;
     _consumeShareIntents();
     WidgetsBinding.instance.addPostFrameCallback((_) => _initVoiceNavigation());
   }
@@ -64,14 +69,15 @@ class _NavBarScreenState extends State<NavBarScreen> {
   /// tabs, the shell feeds it the live app state, and the AI action executor runs
   /// whatever the model decided the user wanted.
   Future<void> _initVoiceNavigation() async {
+    if (!mounted) return;
     final controller = getIt<GlobalVoiceController>();
     controller.onNavigateTab = (index) {
       if (!mounted) return;
       setState(() => _index = index);
       unawaited(controller.setScreen(index));
-      if (mounted) setState(() => _listening = controller.listening);
     };
     controller.onDocumentCommand = _handleDocumentCommand;
+    controller.onDocumentStop = context.read<ScanCubit>().stopReading;
     controller.contextProvider = _voiceContext;
     controller.router = getIt<AiActionRouter>();
     controller.executor = _buildActionExecutor();
@@ -84,7 +90,10 @@ class _NavBarScreenState extends State<NavBarScreen> {
     controller.onLiveVoice = (transcript) async {
       final handler = liveBridge.onSpokenText;
       if (handler == null) {
-        AppLogger.instance.log('voice', 'camera request but Live Assist is not wired');
+        AppLogger.instance.log(
+          'voice',
+          'camera request but Live Assist is not wired',
+        );
         await getIt<VoiceUiService>().announce(
           'المساعد المباشر مش شغال دلوقتي. افتح شاشة الكاميرا وجرب تاني.',
         );
@@ -93,8 +102,9 @@ class _NavBarScreenState extends State<NavBarScreen> {
       await handler(transcript);
     };
     controller.onLiveStop = () async => liveBridge.onStopSpoken?.call();
+    await controller.setScreen(_index);
+    if (!mounted) return;
     await controller.start();
-    if (mounted) setState(() => _listening = controller.listening);
   }
 
   /// The live state sent with every AI request, so the model can resolve "ده" and
@@ -103,11 +113,13 @@ class _NavBarScreenState extends State<NavBarScreen> {
     final scan = context.read<ScanCubit>().state;
     final bridge = getIt<LiveAssistBridge>();
     const tabNames = ['home', 'scan', 'live', 'profile'];
-    final screen = _index >= 0 && _index < tabNames.length ? tabNames[_index] : 'unknown';
+    final screen = _index >= 0 && _index < tabNames.length
+        ? tabNames[_index]
+        : 'unknown';
     return VoiceAppContext(
       screen: screen,
-      hasDocument: scan.extractedText.trim().isNotEmpty,
-      pageCount: scan.pageTexts.where((p) => p.trim().isNotEmpty).length,
+      hasDocument: scan.pageTexts.isNotEmpty,
+      pageCount: scan.pageTexts.length,
       currentPage: scan.pageIndex + 1,
       walkingMode: bridge.walkingModeActive?.call() ?? false,
       visionProvider: getIt<VisionService>().preference.name,
@@ -124,7 +136,9 @@ class _NavBarScreenState extends State<NavBarScreen> {
       ..onWalkingMode = (enabled) async {
         final handler = bridge.walkingMode;
         if (handler == null) {
-          await getIt<VoiceUiService>().announce('المساعد المباشر لسه مش جاهز، جرب تاني.');
+          await getIt<VoiceUiService>().announce(
+            'المساعد المباشر لسه مش جاهز، جرب تاني.',
+          );
           return;
         }
         await handler(enabled);
@@ -167,7 +181,10 @@ class _NavBarScreenState extends State<NavBarScreen> {
           case 'goToPage':
             await scan.goToPage(page ?? 1);
           default:
-            AppLogger.instance.log('voice', 'unknown document control "$control"');
+            AppLogger.instance.log(
+              'voice',
+              'unknown document control "$control"',
+            );
         }
       }
       ..onSummarize = () async {
@@ -177,7 +194,9 @@ class _NavBarScreenState extends State<NavBarScreen> {
       ..onAskVision = (question) async {
         final handler = bridge.askVision;
         if (handler == null) {
-          await getIt<VoiceUiService>().announce('المساعد المباشر لسه مش جاهز، جرب تاني.');
+          await getIt<VoiceUiService>().announce(
+            'المساعد المباشر لسه مش جاهز، جرب تاني.',
+          );
           return;
         }
         await handler(question);
@@ -217,6 +236,11 @@ class _NavBarScreenState extends State<NavBarScreen> {
   Future<void> _handleDocumentCommand(VoiceCommand command) async {
     if (!mounted) return;
     final scan = context.read<ScanCubit>();
+    final page = AppVoiceParser.pageNumber(command.transcript);
+    if (page != null)
+      return scan.goToPage(page == -1 ? scan.state.pageTexts.length : page);
+    if (AppVoiceParser.prepareBook(command.transcript))
+      return scan.prepareBook();
     switch (command.type) {
       case VoiceCommandType.pickDocument:
         await scan.announcePick(image: false);
@@ -224,6 +248,7 @@ class _NavBarScreenState extends State<NavBarScreen> {
       case VoiceCommandType.pickImage:
         await scan.announcePick(image: true);
         await scan.captureDocumentPage(fromCamera: false);
+      case VoiceCommandType.resume:
       case VoiceCommandType.read:
         // Includes the "nothing extracted yet" case: the cubit announces, extracts
         // and then reads, instead of answering "no text".
@@ -237,14 +262,23 @@ class _NavBarScreenState extends State<NavBarScreen> {
       case VoiceCommandType.question:
         await scan.answerAboutDocument(command.transcript);
       default:
-        AppLogger.instance.log('voice', 'unhandled document command ${command.type.name}');
+        AppLogger.instance.log(
+          'voice',
+          'unhandled document command ${command.type.name}',
+        );
     }
   }
 
   Future<void> _toggleListening() async {
     final controller = getIt<GlobalVoiceController>();
-    await controller.toggle();
-    if (mounted) setState(() => _listening = controller.listening);
+    if (_switchingMic || controller.conversationActive) return;
+    _switchingMic = true;
+    try {
+      await controller.toggle();
+      await getIt<PrefsService>().setGlobalVoice(controller.enabled);
+    } finally {
+      _switchingMic = false;
+    }
   }
 
   /// Files shared into Baseer from other apps (ACTION_SEND) land here.
@@ -255,6 +289,7 @@ class _NavBarScreenState extends State<NavBarScreen> {
       final pdf = await _bridge.takeSharedPdf();
       if (pdf != null && pdf.isNotEmpty) {
         setState(() => _index = 0);
+        await getIt<GlobalVoiceController>().setScreen(0);
         await cubit.ingestExternalFile(pdf, isPdf: true);
         return;
       }
@@ -274,14 +309,50 @@ class _NavBarScreenState extends State<NavBarScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final voice = getIt<GlobalVoiceController>();
+    if (!_background &&
+        (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden)) {
+      _background = true;
+      unawaited(context.read<ScanCubit>().stopReading());
+      unawaited(voice.stop());
+      unawaited(getIt<VoiceUiService>().stop());
+    } else if (_background && state == AppLifecycleState.resumed) {
+      _background = false;
+      if (voice.enabled) unawaited(_resumeVoice(voice));
+    }
+  }
+
+  Future<void> _resumeVoice(GlobalVoiceController voice) async {
+    await voice.start();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _shareSub?.cancel();
+    getIt<LiveAssistBridge>().detach();
+    final controller = getIt<GlobalVoiceController>()
+      ..contextProvider = null
+      ..onNavigateTab = null
+      ..onLiveVoice = null
+      ..onLiveStop = null
+      ..onDocumentStop = null
+      ..onDocumentCommand = null
+      ..executor = null;
+    unawaited(controller.stop());
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final announcement = ScreenAnnouncements.forTab(_index);
+    final tabTitle = [
+      'home',
+      'snap_nscribe',
+      'live_assist',
+      'profile',
+    ][_index].tr();
     return Scaffold(
       // Persistent identity + microphone state: whatever tab is open, the user can
       // hear and see whether Baseer is listening.
@@ -293,99 +364,98 @@ class _NavBarScreenState extends State<NavBarScreen> {
             const BaseerLogoMark(size: 34),
             const SizedBox(width: 12),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    'app_name'.tr(),
-                    style: AppTypography.section.copyWith(color: AppColors.textHi),
-                  ),
-                  Text(
-                    announcement.name,
-                    style: AppTypography.labelSmall.copyWith(color: AppColors.textLow),
-                  ),
-                ],
+              child: Text(
+                tabTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTypography.section.copyWith(
+                  color: AppColors.textHiOf(context),
+                ),
               ),
             ),
           ],
         ),
         actions: [
-          Semantics(
-            button: true,
-            toggled: _listening,
-            label: _listening ? 'الاستماع مفتوح' : 'الاستماع متوقف',
-            hint: _listening ? 'انقر مرتين للإيقاف' : 'انقر مرتين للتشغيل',
-            child: Padding(
-              padding: const EdgeInsetsDirectional.only(end: 14),
-              child: InkWell(
-                onTap: _toggleListening,
-                borderRadius: BorderRadius.circular(999),
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: ListeningPulseRing(active: _listening, size: 36),
-                ),
+          ValueListenableBuilder<bool>(
+            valueListenable: getIt<SpeechService>().listeningState,
+            builder: (context, active, _) => Semantics(
+              container: true,
+              excludeSemantics: true,
+              toggled: active,
+              label: 'mic_toggle'.tr(),
+              onTap: _toggleListening,
+              child: IconButton.filledTonal(
+                tooltip: 'mic_toggle'.tr(),
+                iconSize: 28,
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                icon: Icon(active ? Icons.mic : Icons.mic_off_outlined),
+                onPressed: _toggleListening,
               ),
             ),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: SafeArea(
         bottom: false,
         child: IndexedStack(
           index: _index,
-          children: const [
-            HomeScreen(),
-            SnapScreen(),
-            LiveAssistScreen(),
-            ProfileScreen(),
+          children: [
+            TickerMode(enabled: _index == 0, child: const HomeScreen()),
+            TickerMode(enabled: _index == 1, child: const SnapScreen()),
+            TickerMode(enabled: _index == 2, child: const LiveAssistScreen()),
+            TickerMode(enabled: _index == 3, child: const ProfileScreen()),
           ],
         ),
       ),
       bottomNavigationBar: DecoratedBox(
         decoration: BoxDecoration(
-          color: AppColors.surface,
-          border: const Border(top: BorderSide(color: AppColors.border)),
+          color: AppColors.surfaceOf(context),
+          border: Border(top: BorderSide(color: AppColors.borderOf(context))),
           boxShadow: AppColors.elevation,
         ),
         child: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (value) {
-          getIt<AnalyticsService>().track(
-            AnalyticsService.bottomNavTabClicked,
-            {'tab': value},
-          );
-          setState(() => _index = value);
-          // Keep the microphone arbiter in step: Go Live runs its own recogniser.
-          unawaited(getIt<GlobalVoiceController>().setScreen(value));
-          final announcement = ScreenAnnouncements.forTab(value);
-          unawaited(getIt<VoiceUiService>().announceScreen(
-            announcement.name,
-            summary: announcement.summary,
-            options: announcement.options,
-          ));
-        },
-        destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.home_outlined),
-            selectedIcon: const Icon(Icons.home),
-            label: 'home'.tr(),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.photo_camera_outlined),
-            selectedIcon: const Icon(Icons.photo_camera),
-            label: 'snap_nscribe'.tr(),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.hearing_outlined),
-            selectedIcon: const Icon(Icons.hearing),
-            label: 'live_assist'.tr(),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.person_outline),
-            selectedIcon: const Icon(Icons.person),
-            label: 'profile'.tr(),
-          ),
+          selectedIndex: _index,
+          onDestinationSelected: (value) {
+            getIt<AnalyticsService>().track(
+              AnalyticsService.bottomNavTabClicked,
+              {'tab': value},
+            );
+            setState(() => _index = value);
+            // Keep the microphone arbiter in step: Go Live runs its own recogniser.
+            unawaited(getIt<GlobalVoiceController>().setScreen(value));
+            final announcement = ScreenAnnouncements.forTab(value);
+            unawaited(
+              getIt<VoiceUiService>().announceScreen(
+                announcement.name,
+                summary: announcement.summary,
+                options: announcement.options,
+              ),
+            );
+          },
+          destinations: [
+            NavigationDestination(
+              icon: const Icon(Icons.home_outlined),
+              selectedIcon: const Icon(Icons.home),
+              label: 'home'.tr(),
+            ),
+            NavigationDestination(
+              icon: const Icon(Icons.photo_camera_outlined),
+              selectedIcon: const Icon(Icons.photo_camera),
+              label: 'nav_snap'.tr(),
+              tooltip: 'snap_nscribe'.tr(),
+            ),
+            NavigationDestination(
+              icon: const Icon(Icons.hearing_outlined),
+              selectedIcon: const Icon(Icons.hearing),
+              label: 'nav_live'.tr(),
+              tooltip: 'live_assist'.tr(),
+            ),
+            NavigationDestination(
+              icon: const Icon(Icons.person_outline),
+              selectedIcon: const Icon(Icons.person),
+              label: 'profile'.tr(),
+            ),
           ],
         ),
       ),
@@ -395,7 +465,9 @@ class _NavBarScreenState extends State<NavBarScreen> {
                 tooltip: 'console'.tr(),
                 backgroundColor: AppColors.brandDark,
                 onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const DevConsoleScreen()),
+                  MaterialPageRoute<void>(
+                    builder: (_) => const DevConsoleScreen(),
+                  ),
                 ),
                 child: const Icon(Icons.developer_mode),
               )

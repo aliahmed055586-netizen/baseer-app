@@ -15,7 +15,10 @@ import '../../../../core/services/permission_service.dart';
 import '../../../../core/services/platform_bridge.dart';
 import '../../../../core/services/vision_service.dart';
 import '../../../../core/services/frame_grabber.dart';
+import '../../../../core/services/object_search.dart';
 import '../widgets/live_camera_view.dart';
+import '../widgets/live_conversation.dart';
+import '../../../../core/services/private_gateway.dart';
 import '../../../../core/services/tts_service.dart';
 import '../../../../core/storage/prefs_service.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -25,11 +28,9 @@ import '../../../../core/theme/baseer_components.dart';
 import '../../../../core/widgets/app_widgets.dart';
 import '../../../../data/repositories/live_assist_repository.dart';
 import '../cubit/live_assist_cubit.dart';
-import 'glasses_setup_screen.dart';
 import '../../../../core/services/vibration_service.dart';
 
-/// Live Assist tab: realtime description of the world/screen for the user,
-/// with voice, speed, language, screen-share, glasses video and session capture.
+/// Live Assist: phone-camera descriptions and voice controls.
 class LiveAssistScreen extends StatelessWidget {
   const LiveAssistScreen({super.key});
 
@@ -50,7 +51,8 @@ class LiveAssistScreen extends StatelessWidget {
           getIt<ChimeService>(),
           getIt<SpeechService>(),
           getIt<VibrationService>(),
-        )..loadVoices();
+        );
+        if (AppConfig.demo) cubit.loadVoices();
         // This tab lives inside the shell's IndexedStack, so the cubit is mounted
         // even while another tab is on screen — which is what lets an app-wide
         // voice command ("شغّل وضع المشي") reach it from anywhere.
@@ -66,10 +68,8 @@ class LiveAssistScreen extends StatelessWidget {
           // router, so barge-in, read and questions all work without a second mic.
           onSpokenText: cubit.submitSpokenQuery,
           onStopSpoken: cubit.pauseNarration,
-          globalMicOwns: () {
-            final controller = getIt<GlobalVoiceController>();
-            return controller.started && controller.enabled;
-          },
+          // Ownership persists across user mute and recogniser restart gaps.
+          globalMicOwns: () => true,
           tabVisible: () {
             final controller = getIt<GlobalVoiceController>();
             return controller.tabIndex == GlobalVoiceController.liveTabIndex;
@@ -77,6 +77,7 @@ class LiveAssistScreen extends StatelessWidget {
           toggleGlobalListening: () async {
             final controller = getIt<GlobalVoiceController>();
             await controller.toggle();
+            await getIt<PrefsService>().setGlobalVoice(controller.enabled);
             return controller.listening;
           },
         );
@@ -95,15 +96,20 @@ class _LiveAssistView extends StatefulWidget {
 }
 
 class _LiveAssistViewState extends State<_LiveAssistView> {
+  bool _introduced = false;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_introduced || !TickerMode.of(context)) return;
+    _introduced = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
       final prefs = getIt<PrefsService>();
       if (!prefs.liveAssistOnboardingShown && mounted) {
         await prefs.markLiveAssistOnboarding();
         getIt<AnalyticsService>().track(AnalyticsService.liveAssistOnboardingShown);
-        if (mounted) _showOnboarding();
+        if (mounted && TickerMode.of(context)) _showOnboarding();
       }
     });
   }
@@ -124,8 +130,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                   style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: AppSpacing.sm),
               _row('live_assist_onboarding_go_live_body'),
-              _row('live_assist_onboarding_share_screen_body'),
-              _row('live_assist_onboarding_glasses_body'),
+              _row('camera_safety'),
               _row('live_assist_onboarding_language_body'),
               _row('live_assist_onboarding_voice_body'),
               _row('live_assist_onboarding_speed_body'),
@@ -157,6 +162,8 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return BlocConsumer<LiveAssistCubit, LiveAssistState>(
+      // Keep the camera, waveform and controls out of the one-second clock tick.
+      buildWhen: (a,b) => a.copyWith(elapsed:b.elapsed)!=b,
       listenWhen: (a, b) => a.failure != b.failure || a.stage != b.stage,
       listener: (context, state) {
         if (state.failure != null) {
@@ -174,6 +181,12 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
       builder: (context, state) => ListView(
         padding: const EdgeInsets.all(AppSpacing.md),
         children: [
+          if(PrivateGateway.configured && (state.stage==LiveStage.idle || state.stage==LiveStage.ended))
+            ListenableBuilder(listenable:getIt<PrivateGateway>(), builder: (context,_) =>
+              getIt<PrivateGateway>().supports('gemini') ? FilledButton.icon(
+                icon:const Icon(Icons.graphic_eq),label:const Text('محادثة صوتية مباشرة بدون كاميرا'),
+                onPressed:()=>showDialog<void>(context:context,builder:(_)=>const LiveConversation()),
+              ):const SizedBox.shrink()),
           _sessionCardWithViewfinder(theme, state),
           const SizedBox(height: AppSpacing.md),
           if (state.isLive || state.stage == LiveStage.ending) _controls(theme, state),
@@ -185,25 +198,35 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
             const SizedBox(height: AppSpacing.md),
             _personalization(theme, state),
             const SizedBox(height: AppSpacing.md),
-            _voicePicker(theme, state),
+            if (state.voices.isNotEmpty) _voicePicker(theme, state),
           ],
           const SizedBox(height: AppSpacing.md),
-          BaseerSectionHeader(title: 'glasses'.tr(), icon: Icons.view_in_ar_outlined),
-          BaseerHeroActionTile(
-            title: 'glasses_setup_title'.tr(),
-            subtitle: state.glassesVideo ? 'glasses_connected'.tr() : 'glasses_connect_hint'.tr(),
-            icon: Icons.view_in_ar_outlined,
-            gradient: AppColors.brandGradient,
-            badge: state.glassesVideo ? 'متصل' : null,
-            active: state.glassesVideo,
-            speakLabel: 'إعداد النظارة الذكية',
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const GlassesSetupScreen()),
-            ),
-          ),
         ],
       ),
     );
+  }
+
+  Future<void> _askTarget() async {
+    final cubit = context.read<LiveAssistCubit>();
+    var name = '';
+    final target = await showDialog<String>(context:context,builder:(dialog) =>
+      StatefulBuilder(builder:(context, refresh) => AlertDialog(
+        scrollable:true,
+        title:Text('find_title'.tr()),
+        content:Column(mainAxisSize:MainAxisSize.min, children:[
+          Text('find_help'.tr()),
+          TextField(autofocus:true,maxLength:48, textInputAction:TextInputAction.search,
+            decoration:InputDecoration(labelText:'find_name'.tr()),
+            onChanged:(value)=>refresh(()=>name=value.trim().replaceAll(RegExp(r'\s+'),' ')),
+            onSubmitted:(_){if(ObjectSearch.validTarget(name)) Navigator.pop(dialog,name);}),
+        ]),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(dialog),child:Text('cancel'.tr())),
+          FilledButton(onPressed:ObjectSearch.validTarget(name) ? ()=>Navigator.pop(dialog,name) : null,
+            child:Text('find_start'.tr())),
+        ],
+      )));
+    if(mounted && target != null && cubit.state.isLive) await cubit.findObject(target);
   }
 
   Widget _sessionCard(ThemeData theme, LiveAssistState state) => AppCard(
@@ -217,7 +240,10 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                     switch (state.stage) {
                       LiveStage.idle => 'live_assist_description'.tr(),
                       LiveStage.preparing => 'connecting_please_wait'.tr(),
-                      LiveStage.live => 'live_assist_connected'.tr(),
+                      LiveStage.live => state.searchTarget.isNotEmpty
+                          ? 'find_active'.tr(args:[state.searchTarget])
+                          : (state.beats.isNotEmpty ? 'live_assist_connected' :
+                          state.notice ?? (state.narrationPaused ? 'find_paused' : 'connecting_please_wait')).tr(),
                       LiveStage.ending => 'stopping_navigation'.tr(),
                       LiveStage.ended => 'end'.tr(),
                       LiveStage.failed => 'unexpected_error_occurred'.tr(),
@@ -225,13 +251,24 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                     style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                   ),
                 ),
-                StatusPill(
-                  label: state.elapsedLabel,
-                  icon: state.isLive ? Icons.circle : Icons.timer_outlined,
-                  color: state.isLive ? AppColors.danger : null,
+                BlocSelector<LiveAssistCubit, LiveAssistState, String>(
+                  selector:(value)=>value.elapsedLabel,
+                  builder: (context,time)=> StatusPill(label:time,
+                    icon: state.isLive ? Icons.circle : Icons.timer_outlined,
+                    color: state.isLive ? AppColors.danger : null),
                 ),
               ],
             ),
+            if (state.isLive && !state.walkingMode) ...[
+              const SizedBox(height:AppSpacing.sm),
+              if(state.beats.isNotEmpty && state.beats.last.source == 'find' && state.narrationPaused)
+                Text('find_resume'.tr()),
+              SizedBox(width:double.infinity,child:OutlinedButton.icon(
+                onPressed:state.searchTarget.isEmpty ? _askTarget : context.read<LiveAssistCubit>().pauseNarration,
+                icon:Icon(state.searchTarget.isEmpty ? Icons.search : Icons.close),
+                label:Text((state.searchTarget.isEmpty ? 'find_title' : 'find_cancel').tr()),
+              )),
+            ],
             if (state.degraded) ...[
               const SizedBox(height: AppSpacing.sm),
               Row(
@@ -242,7 +279,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                 ],
               ),
             ],
-            if (state.notice != null) ...[
+            if (state.notice != null && (!state.isLive || state.beats.isNotEmpty)) ...[
               const SizedBox(height: AppSpacing.sm),
               Row(
                 children: [
@@ -299,7 +336,14 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                const LiveCameraView(),
+                LiveCameraView(
+                  monitoring: state.isLive && state.walkingMode && !state.narrationPaused,
+                  onScene: context.read<LiveAssistCubit>().sceneEvent,
+                  onObject: context.read<LiveAssistCubit>().localObject,
+                  onReady: context.read<LiveAssistCubit>().cameraReady,
+                  onSuspended: context.read<LiveAssistCubit>().cameraSuspended,
+                  onUnavailable: (_) => context.read<LiveAssistCubit>().cameraUnavailable(),
+                ),
                 IgnorePointer(
                   child: DecoratedBox(
                     decoration: BoxDecoration(
@@ -314,6 +358,14 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                     ),
                   ),
                 ),
+                if(state.beats.isNotEmpty && state.beats.last.analysisMs!=null)
+                  PositionedDirectional(top:10,start:12,end:12,
+                    child:Align(alignment: AlignmentDirectional.centerStart,
+                      child:DecoratedBox(decoration:BoxDecoration(color:Colors.black87,borderRadius:BorderRadius.circular(10)),
+                        child:Padding(padding:const EdgeInsets.symmetric(horizontal:10,vertical:6),
+                          child:Text('${(state.beats.last.source=="onDevice" ? "vision_local_time" : "vision_analysis_time").tr()} ${state.beats.last.analysisMs} ${"vision_ms".tr()}',
+                            style:AppTypography.labelSmall.copyWith(color:Colors.white))))),
+                  ),
                 // Live caption: the newest scene description, on frosted glass so
                 // it stays readable over any camera frame. This is the line a
                 // low-vision user reads while the assistant is talking.
@@ -327,7 +379,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                     behavior: HitTestBehavior.opaque,
                     onTap: () {
                       final cubit = context.read<LiveAssistCubit>();
-                      unawaited(cubit.cancelSpeech(reason: 'caption tap'));
+                      unawaited(state.searchTarget.isEmpty ? cubit.cancelSpeech(reason: 'caption tap') : cubit.pauseNarration());
                     },
                     child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -350,7 +402,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Semantics(
-                                    liveRegion: true,
+                                    excludeSemantics:true,
                                     label: state.beats.last.text,
                                     child: Text(
                                       state.beats.last.text,
@@ -453,33 +505,6 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                     context.read<LiveAssistCubit>().toggleMicrophone();
                   },
                 ),
-                _toggle(
-                  theme,
-                  icon: Icons.screen_share_outlined,
-                  label: 'share_screen'.tr(),
-                  active: state.screenSharing,
-                  onTap: () => context.read<LiveAssistCubit>().toggleScreenShare(),
-                ),
-                _toggle(
-                  theme,
-                  icon: Icons.view_in_ar_outlined,
-                  label: 'glasses'.tr(),
-                  active: state.glassesVideo,
-                  onTap: () => context.read<LiveAssistCubit>().toggleGlassesVideo(),
-                ),
-                _toggle(
-                  theme,
-                  icon: state.recording == null ? Icons.fiber_manual_record : Icons.stop_circle,
-                  label: state.recording == null ? 'record_session'.tr() : 'stop'.tr(),
-                  active: state.recording != null,
-                  onTap: () {
-                    if (state.recording == null) {
-                      context.read<LiveAssistCubit>().startRecording();
-                    } else {
-                      context.read<LiveAssistCubit>().stopRecording();
-                    }
-                  },
-                ),
               ],
             ),
             const SizedBox(height: AppSpacing.sm),
@@ -527,7 +552,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
   }) {
     final foreground = active ? const Color(0xFF04121F) : AppColors.textMid;
     return Semantics(
-      button: true,
+      container:true,excludeSemantics:true,onTap:onTap,
       toggled: active,
       label: semanticsLabel,
       child: InkWell(
@@ -581,7 +606,8 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
   Widget _walkingModeToggle(ThemeData theme, LiveAssistState state) {
     final active = state.walkingMode;
     return Semantics(
-      button: true,
+      container:true,excludeSemantics:true,
+      onTap:()=>context.read<LiveAssistCubit>().toggleWalkingMode(),
       toggled: active,
       label: 'walking_mode_semantics'.tr(),
       hint: 'walking_mode_hint'.tr(),
@@ -624,7 +650,8 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      (active ? 'walking_mode_on' : 'walking_mode_off').tr(),
+                      (state.notice == 'walking_unavailable' ? state.notice! :
+                          active ? 'walking_mode_on' : 'walking_mode_off').tr(),
                       style: AppTypography.bodySmall.copyWith(
                         color: active ? const Color(0xFF04160F) : AppColors.textLow,
                       ),
@@ -652,7 +679,7 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
     required VoidCallback onTap,
   }) =>
       Semantics(
-        button: true,
+        container:true,excludeSemantics:true,onTap:onTap,
         toggled: active,
         label: label,
         child: InkWell(
@@ -694,32 +721,31 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
             BaseerSectionHeader(
               title: 'live_assist_description'.tr(),
               icon: Icons.graphic_eq,
-              subtitle: 'live_assist_uplink_recovered'.tr(),
+              subtitle: 'camera_safety'.tr(),
               trailing: state.narrationPaused
                   ? const BaseerPill(label: 'متوقف', color: AppColors.amber, icon: Icons.pause)
-                  : const BaseerPill(label: 'مباشر', color: AppColors.emerald, icon: Icons.circle),
+                  : state.beats.isEmpty ? null : const BaseerPill(label: 'مباشر', color: AppColors.emerald, icon: Icons.circle),
             ),
             if (state.beats.isEmpty)
               Text(
-                'connecting_please_wait'.tr(),
-                style: AppTypography.body.copyWith(color: AppColors.textLow),
+                (state.notice ?? 'connecting_please_wait').tr(),
+                style: AppTypography.body.copyWith(color: AppColors.textLowOf(context)),
               )
             else ...[
               Semantics(
-                liveRegion: true,
-                label: state.beats.last.text,
+                container:true,
                 child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: AppColors.bg,
+                    color: AppColors.bgOf(context),
                     borderRadius: AppSpacing.cardRadius,
                     border: Border.all(color: AppColors.border),
                   ),
                   child: Text(
                     state.beats.last.text,
                     style: AppTypography.body.copyWith(
-                      color: AppColors.textHi,
+                      color: AppColors.textHiOf(context),
                       fontSize: 18,
                       height: 1.7,
                       fontWeight: FontWeight.w600,
@@ -737,14 +763,14 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
                       Icon(
                         beat.priority ? Icons.priority_high : Icons.volume_up_outlined,
                         size: 17,
-                        color: beat.priority ? AppColors.amber : AppColors.textLow,
+                        color: beat.priority ? AppColors.amber : AppColors.textLowOf(context),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
                           beat.text,
                           style: AppTypography.bodySmall.copyWith(
-                            color: beat.priority ? AppColors.textHi : AppColors.textMid,
+                            color: beat.priority ? AppColors.textHiOf(context) : AppColors.textMidOf(context),
                             fontWeight: beat.priority ? FontWeight.w600 : FontWeight.w500,
                           ),
                         ),

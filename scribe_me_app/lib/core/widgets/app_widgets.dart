@@ -47,7 +47,7 @@ class AppButton extends StatelessWidget {
       AppButtonVariant.ghost => BaseerButtonTone.quiet,
     };
     final gradient = switch (variant) {
-      AppButtonVariant.primary => AppColors.brandGradient,
+      AppButtonVariant.primary => AppColors.actionGradient,
       AppButtonVariant.secondary => AppColors.emeraldGradient,
       AppButtonVariant.danger => AppColors.hazardGradient,
       AppButtonVariant.ghost => null,

@@ -5,11 +5,30 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:scribe_me_app/core/services/vision_service.dart';
+import 'package:scribe_me_app/core/services/object_search.dart';
 
 /// The Gemini provider is the primary path now, so its request shape and its
 /// response parsing are pinned down without needing a device or a real key.
 void main() {
   group('VisionService Gemini provider', () {
+    test('location accepts only a region, never free model text', () async {
+      var reply = 'RIGHT';
+      RequestOptions? seen;
+      final dio = Dio()..httpClientAdapter = _FakeAdapter((options) async {
+        seen = options;
+        return ResponseBody.fromString(jsonEncode({
+          'candidates':[{'content':{'parts':[{'text':reply}]}}]
+        }),200,headers:{Headers.contentTypeHeader:[Headers.jsonContentType]});
+      });
+      final service = VisionService(dio:dio,geminiKey:'test-only');
+      Future<ImageRegion?> query() => service.locate(Uint8List.fromList([1,2]),'كرسي',
+          prepared:true,cancelToken:CancelToken());
+      expect(await query(),ImageRegion.right);
+      expect(seen!.data.toString(),contains('كرسي'));
+      reply = 'RIGHT. Walk to the right.';
+      expect(await query(),isNull);
+    });
+
     test('posts the frame inline with the Arabic prompt and speaks the reply', () async {
       RequestOptions? seen;
       final dio = Dio()
@@ -35,6 +54,7 @@ void main() {
         });
       final service = VisionService(
         dio: dio,
+        apiKey: 'test-secondary-key',
         geminiKey: 'test-gemini-key',
         geminiModelName: 'gemini-flash-lite-latest',
       );
@@ -65,6 +85,21 @@ void main() {
       final inline = (parts[1] as Map)['inline_data'] as Map;
       expect(inline['mime_type'], 'image/jpeg');
       expect(inline['data'], isNotEmpty);
+    });
+
+    test('scene failover sends the frame to NVIDIA only after Gemini fails', () async {
+      final hosts = <String>[];
+      final dio = Dio()..httpClientAdapter = _FakeAdapter((request) async {
+        hosts.add(request.uri.host);
+        if (hosts.length == 1) return ResponseBody.fromString('{}', 503);
+        return ResponseBody.fromString('{"choices":[{"message":{"content":"كرسي"}}]}', 200,
+            headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
+      });
+      final service = VisionService(dio: dio, geminiKey: 'first', apiKey: 'second',
+          baseUrl: 'https://vision.test/v1');
+      final result = await service.describe(Uint8List.fromList([1, 2, 3]), arabic: true);
+      expect(hosts, ['generativelanguage.googleapis.com', 'vision.test']);
+      expect(result.text, 'كرسي');
     });
 
     test('the Arabic instruction is used even when the session language is not Arabic',

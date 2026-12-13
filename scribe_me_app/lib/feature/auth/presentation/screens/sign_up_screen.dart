@@ -1,3 +1,6 @@
+import 'dart:ui' as ui;
+import '../../../../core/config/app_config.dart';
+import '../../../../core/widgets/admin_contact.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -59,6 +62,7 @@ class _SignUpViewState extends State<_SignUpView> {
   Future<void> _submit() async {
     final cubit = context.read<SignUpCubit>();
     final session = context.read<SessionCubit>();
+    if(cubit.state.submitting || session.state.busy)return;
     if (_formKey.currentState?.validate() != true) return;
     cubit.setSubmitting(true);
     getIt<AnalyticsService>().track(AnalyticsService.signUpButtonClicked);
@@ -69,6 +73,11 @@ class _SignUpViewState extends State<_SignUpView> {
     );
     if (!mounted) return;
     final failure = session.state.failure;
+    if(failure?.code=='confirmation'){
+      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(content:Text(failure!.message),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:Text('login'.tr()))]));
+      if(mounted)Navigator.of(context).pushNamedAndRemoveUntil('/login',(_)=>false);
+      return;
+    }
     if (failure != null) {
       cubit.fail(failure);
     } else {
@@ -104,13 +113,13 @@ class _SignUpViewState extends State<_SignUpView> {
                 Text(
                   'welcome_scribeme'.tr(),
                   textAlign: TextAlign.center,
-                  style: AppTypography.title.copyWith(color: AppColors.textHi),
+                  style: AppTypography.title.copyWith(color: AppColors.textHiOf(context)),
                 ),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
                   'signup_subtitle'.tr(),
                   textAlign: TextAlign.center,
-                  style: AppTypography.body.copyWith(color: AppColors.textLow),
+                  style: AppTypography.body.copyWith(color: AppColors.textLowOf(context)),
                 ),
                 const SizedBox(height: AppSpacing.lg),
                 BaseerCard(
@@ -120,7 +129,8 @@ class _SignUpViewState extends State<_SignUpView> {
                       TextFormField(
                         controller: _email,
                         keyboardType: TextInputType.emailAddress,
-                        style: AppTypography.body.copyWith(color: AppColors.textHi),
+                        textDirection: ui.TextDirection.ltr, textInputAction:TextInputAction.next, autocorrect:false,
+                        style: AppTypography.body.copyWith(color: AppColors.textHiOf(context)),
                         decoration: InputDecoration(
                           labelText: 'email'.tr(),
                           prefixIcon: const Icon(Icons.alternate_email),
@@ -135,7 +145,7 @@ class _SignUpViewState extends State<_SignUpView> {
                       const SizedBox(height: AppSpacing.md),
                       TextFormField(
                         controller: _username,
-                        style: AppTypography.body.copyWith(color: AppColors.textHi),
+                        style: AppTypography.body.copyWith(color: AppColors.textHiOf(context)),
                         decoration: InputDecoration(
                           labelText: 'username'.tr(),
                           prefixIcon: const Icon(Icons.person_outline),
@@ -151,14 +161,14 @@ class _SignUpViewState extends State<_SignUpView> {
                       TextFormField(
                         controller: _password,
                         obscureText: !_passwordVisible,
-                        style: AppTypography.body.copyWith(color: AppColors.textHi),
+                        style: AppTypography.body.copyWith(color: AppColors.textHiOf(context)),
                         decoration: InputDecoration(
                           labelText: 'password'.tr(),
                           prefixIcon: const Icon(Icons.lock_outline),
                           helperText: 'password_requirements'.tr(),
                           suffixIcon: AccessibleControl(
                             label:
-                                _passwordVisible ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور',
+                                _passwordVisible ? 'hide_password'.tr() : 'show_password'.tr(),
                             borderRadius: BorderRadius.circular(999),
                             onTap: () =>
                                 setState(() => _passwordVisible = !_passwordVisible),
@@ -169,7 +179,7 @@ class _SignUpViewState extends State<_SignUpView> {
                                 _passwordVisible
                                     ? Icons.visibility_off
                                     : Icons.visibility,
-                                color: AppColors.textMid,
+                                color: AppColors.textMidOf(context),
                                 size: 24,
                               ),
                             ),
@@ -186,7 +196,7 @@ class _SignUpViewState extends State<_SignUpView> {
                       TextFormField(
                         controller: _confirm,
                         obscureText: !_confirmVisible,
-                        style: AppTypography.body.copyWith(color: AppColors.textHi),
+                        style: AppTypography.body.copyWith(color: AppColors.textHiOf(context)),
                         decoration: InputDecoration(
                           labelText: 'confirm_password'.tr(),
                           prefixIcon: const Icon(Icons.lock_reset),
@@ -203,7 +213,7 @@ class _SignUpViewState extends State<_SignUpView> {
                                 _confirmVisible
                                     ? Icons.visibility_off
                                     : Icons.visibility,
-                                color: AppColors.textMid,
+                                color: AppColors.textMidOf(context),
                                 size: 24,
                               ),
                             ),
@@ -245,7 +255,7 @@ class _SignUpViewState extends State<_SignUpView> {
                                   child: Text(
                                     'terms_acceptance'.tr(),
                                     style: AppTypography.bodySmall
-                                        .copyWith(color: AppColors.textMid),
+                                        .copyWith(color: AppColors.textMidOf(context)),
                                   ),
                                 ),
                               ],
@@ -265,12 +275,12 @@ class _SignUpViewState extends State<_SignUpView> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.md),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                Wrap(
+                  alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
                       'already_have_account'.tr(),
-                      style: AppTypography.bodySmall.copyWith(color: AppColors.textMid),
+                      style: AppTypography.bodySmall.copyWith(color: AppColors.textMidOf(context)),
                     ),
                     AccessibleControl(
                       label: 'login'.tr(),
@@ -283,7 +293,7 @@ class _SignUpViewState extends State<_SignUpView> {
                           child: Center(
                             child: Text(
                               'login'.tr(),
-                              style: AppTypography.label.copyWith(color: AppColors.cyan),
+                              style: AppTypography.label.copyWith(color: AppColors.linkOf(context)),
                             ),
                           ),
                         ),
@@ -342,6 +352,16 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (AppConfig.accounts) {
+      return Scaffold(
+        appBar: AppBar(title: Text('forgot_password'.tr())),
+        body: SafeArea(child: ListView(padding: const EdgeInsets.all(24),children:[
+          Text('admin_account_notice'.tr()),
+          const SizedBox(height: 20),
+          const AdminContact(messageKey: 'admin_account_message'),
+        ])),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: Text('forgot_password'.tr())),
       body: SafeArea(
@@ -370,7 +390,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                             child: Center(
                               child: Text(
                                 'resend'.tr(),
-                                style: AppTypography.label.copyWith(color: AppColors.cyan),
+                                style: AppTypography.label.copyWith(color: AppColors.linkOf(context)),
                               ),
                             ),
                           ),
@@ -391,12 +411,13 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                     Text(
                       'forgot_password_subtitle'.tr(),
                       textAlign: TextAlign.center,
-                      style: AppTypography.body.copyWith(color: AppColors.textMid),
+                      style: AppTypography.body.copyWith(color: AppColors.textMidOf(context)),
                     ),
                     const SizedBox(height: AppSpacing.lg),
                     TextFormField(
                       controller: _email,
                       keyboardType: TextInputType.emailAddress,
+                        textDirection: ui.TextDirection.ltr, textInputAction:TextInputAction.next, autocorrect:false,
                       decoration: InputDecoration(
                         labelText: 'email'.tr(),
                         prefixIcon: const Icon(Icons.alternate_email),
@@ -452,26 +473,15 @@ class SessionRecoveryScreen extends StatelessWidget {
               Text(
                 'session_reconnect_title'.tr(),
                 textAlign: TextAlign.center,
-                style: AppTypography.title.copyWith(color: AppColors.textHi),
+                style: AppTypography.title.copyWith(color: AppColors.textHiOf(context)),
               ),
               const SizedBox(height: AppSpacing.sm),
               Text(
                 'session_reconnect_message'.tr(),
                 textAlign: TextAlign.center,
-                style: AppTypography.body.copyWith(color: AppColors.textMid),
+                style: AppTypography.body.copyWith(color: AppColors.textMidOf(context)),
               ),
               const SizedBox(height: AppSpacing.lg),
-              BaseerPrimaryButton(
-                label: 'session_reconnect_try_again'.tr(),
-                onPressed: () async {
-                  final session = context.read<SessionCubit>();
-                  await session.refreshProfile();
-                  if (session.state.isAuthenticated && context.mounted) {
-                    Navigator.of(context).pushNamedAndRemoveUntil('/navBar', (r) => false);
-                  }
-                },
-              ),
-              const SizedBox(height: AppSpacing.sm),
               BaseerPrimaryButton(
                 label: 'session_reconnect_go_to_login'.tr(),
                 tone: BaseerButtonTone.quiet,
@@ -492,7 +502,7 @@ class SessionRecoveryScreen extends StatelessWidget {
                     child: Center(
                       child: Text(
                         'session_reconnect_contact_us'.tr(),
-                        style: AppTypography.label.copyWith(color: AppColors.cyan),
+                        style: AppTypography.label.copyWith(color: AppColors.linkOf(context)),
                       ),
                     ),
                   ),

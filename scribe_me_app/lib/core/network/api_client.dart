@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 
+import '../config/app_config.dart';
 import '../error/failures.dart';
 import '../models/document_models.dart';
 import '../models/media_models.dart';
@@ -26,7 +27,12 @@ class ApiClient implements BackendApi {
   @override
   String get label => 'remote:${_client.baseUrl}';
 
-  Dio get _dio => _client.dio;
+  Dio get _dio {
+    if (!AppConfig.validBackend(_client.baseUrl)) {
+      throw const ServerFailure('الخدمة دي محتاجة اتصال بخادم بصير.');
+    }
+    return _client.dio;
+  }
 
   // ------------------------------------------------------------------- auth
   @override
@@ -50,16 +56,6 @@ class ApiClient implements BackendApi {
       'password': password,
       'username': username,
       'auth_provider': 'email',
-      ...deviceContext.toJson(),
-    });
-    return AuthSession.fromJson(data);
-  }
-
-  @override
-  Future<AuthSession> signInWithGoogle({required String idToken, String? email}) async {
-    final data = await _post(ApiEndpoints.googleToken, {
-      'id_token': idToken,
-      if (email != null) 'email': email,
       ...deviceContext.toJson(),
     });
     return AuthSession.fromJson(data);
@@ -428,6 +424,7 @@ class ApiClient implements BackendApi {
     if (raw == null) return <String, dynamic>{};
     if (raw is Map) {
       final map = raw.cast<String, dynamic>();
+      if (map['success'] == false) throw const ServerFailure('تعذر إتمام الطلب.');
       final inner = map['data'];
       if (inner is Map && (map['success'] == true || map.containsKey('status'))) {
         return inner.cast<String, dynamic>();

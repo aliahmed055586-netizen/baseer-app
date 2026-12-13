@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -21,10 +22,7 @@ class LoginScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return BlocProvider(
-      create: (_) => LoginCubit(),
-      child: const _LoginView(),
-    );
+    return BlocProvider(create: (_) => LoginCubit(), child: const _LoginView());
   }
 }
 
@@ -50,15 +48,14 @@ class _LoginViewState extends State<_LoginView> {
   Future<void> _prefill() async {
     final secure = getIt<SecureStorageService>();
     final email = await secure.cachedEmail;
-    final password = await secure.cachedPassword;
-    if (!mounted || email == null) return;
+
+    if (!mounted || email == null || email.isEmpty) return;
     setState(() {
       _emailController.text = email;
-      _passwordController.text = password ?? '';
+
       _prefilled = true;
     });
     context.read<LoginCubit>().emailChanged(email);
-    if (password != null) context.read<LoginCubit>().passwordChanged(password);
   }
 
   @override
@@ -71,6 +68,7 @@ class _LoginViewState extends State<_LoginView> {
   Future<void> _submit() async {
     final cubit = context.read<LoginCubit>();
     final session = context.read<SessionCubit>();
+    if (cubit.state.submitting || session.state.busy) return;
     if (_formKey.currentState?.validate() != true) return;
     cubit.setSubmitting(true);
     getIt<AnalyticsService>().track(AnalyticsService.loginButtonClicked);
@@ -87,7 +85,9 @@ class _LoginViewState extends State<_LoginView> {
       cubit.succeed();
       // The boot gate only routes once, at startup. Without this the session
       // becomes authenticated but the login screen stays on top.
-      Navigator.of(context).pushNamedAndRemoveUntil(NavBarScreen.route, (r) => false);
+      Navigator.of(
+        context,
+      ).pushNamedAndRemoveUntil(NavBarScreen.route, (r) => false);
     }
   }
 
@@ -109,19 +109,23 @@ class _LoginViewState extends State<_LoginView> {
             child: ListView(
               padding: AppSpacing.screenPadding,
               children: [
-                const SizedBox(height: AppSpacing.xl),
-                const Center(child: BaseerEmblem(size: 132)),
+                const SizedBox(height: AppSpacing.md),
+                const Center(child: BaseerEmblem(size: 88, animate: false)),
                 const SizedBox(height: AppSpacing.md),
                 Text(
                   'welcome_scribeme'.tr(),
                   textAlign: TextAlign.center,
-                  style: AppTypography.display.copyWith(color: AppColors.textHi),
+                  style: AppTypography.display.copyWith(
+                    color: AppColors.textHiOf(context),
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
                   'login_continue'.tr(),
                   textAlign: TextAlign.center,
-                  style: AppTypography.body.copyWith(color: AppColors.textLow),
+                  style: AppTypography.body.copyWith(
+                    color: AppColors.textLowOf(context),
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.lg),
                 BaseerCard(
@@ -131,37 +135,48 @@ class _LoginViewState extends State<_LoginView> {
                       TextFormField(
                         controller: _emailController,
                         keyboardType: TextInputType.emailAddress,
+                        textDirection: ui.TextDirection.ltr,
+                        textInputAction: TextInputAction.next,
+                        autocorrect: false,
                         autofillHints: const [AutofillHints.email],
-                        style: AppTypography.body.copyWith(color: AppColors.textHi),
+                        style: AppTypography.body.copyWith(
+                          color: AppColors.textHiOf(context),
+                        ),
                         decoration: InputDecoration(
                           labelText: 'email'.tr(),
                           prefixIcon: const Icon(Icons.alternate_email),
                         ),
                         validator: (value) {
                           context.read<LoginCubit>().emailChanged(value ?? '');
-                          final key = context.read<LoginCubit>().validateEmail();
+                          final key = context
+                              .read<LoginCubit>()
+                              .validateEmail();
                           return key?.tr();
                         },
                         onChanged: context.read<LoginCubit>().emailChanged,
                       ),
                       const SizedBox(height: AppSpacing.md),
                       BlocBuilder<LoginCubit, LoginState>(
-                        buildWhen: (a, b) => a.passwordVisible != b.passwordVisible,
+                        buildWhen: (a, b) =>
+                            a.passwordVisible != b.passwordVisible,
                         builder: (context, state) => TextFormField(
                           controller: _passwordController,
                           obscureText: !state.passwordVisible,
                           autofillHints: const [AutofillHints.password],
-                          style: AppTypography.body.copyWith(color: AppColors.textHi),
+                          style: AppTypography.body.copyWith(
+                            color: AppColors.textHiOf(context),
+                          ),
                           decoration: InputDecoration(
                             labelText: 'password'.tr(),
                             prefixIcon: const Icon(Icons.lock_outline),
                             suffixIcon: AccessibleControl(
                               label: state.passwordVisible
-                                  ? 'إخفاء كلمة المرور'
-                                  : 'إظهار كلمة المرور',
+                                  ? 'hide_password'.tr()
+                                  : 'show_password'.tr(),
                               borderRadius: BorderRadius.circular(999),
-                              onTap: () =>
-                                  context.read<LoginCubit>().togglePasswordVisibility(),
+                              onTap: () => context
+                                  .read<LoginCubit>()
+                                  .togglePasswordVisibility(),
                               child: SizedBox(
                                 width: 56,
                                 height: 56,
@@ -169,15 +184,19 @@ class _LoginViewState extends State<_LoginView> {
                                   state.passwordVisible
                                       ? Icons.visibility_off
                                       : Icons.visibility,
-                                  color: AppColors.textMid,
+                                  color: AppColors.textMidOf(context),
                                   size: 24,
                                 ),
                               ),
                             ),
                           ),
                           validator: (value) {
-                            context.read<LoginCubit>().passwordChanged(value ?? '');
-                            final key = context.read<LoginCubit>().validatePassword();
+                            context.read<LoginCubit>().passwordChanged(
+                              value ?? '',
+                            );
+                            final key = context
+                                .read<LoginCubit>()
+                                .validatePassword();
                             return key?.tr();
                           },
                           onChanged: context.read<LoginCubit>().passwordChanged,
@@ -187,62 +206,45 @@ class _LoginViewState extends State<_LoginView> {
                       const SizedBox(height: AppSpacing.sm),
                       BlocBuilder<LoginCubit, LoginState>(
                         buildWhen: (a, b) => a.remember != b.remember,
-                        builder: (context, state) => Row(
+                        builder: (context, state) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Expanded(
-                              child: AccessibleControl(
-                                label: 'remember_password'.tr(),
-                                role: 'مربع اختيار',
-                                toggled: state.remember,
-                                borderRadius:
-                                    BorderRadius.circular(AppSpacing.radiusSm),
-                                onTap: () => context
-                                    .read<LoginCubit>()
-                                    .rememberChanged(!state.remember),
-                                child: ConstrainedBox(
-                                  constraints:
-                                      const BoxConstraints(minHeight: AppSpacing.touch),
-                                  child: Row(
-                                    children: [
-                                      IgnorePointer(
-                                        child: Checkbox(
-                                          value: state.remember,
-                                          onChanged: (v) => context
-                                              .read<LoginCubit>()
-                                              .rememberChanged(v ?? false),
-                                        ),
-                                      ),
-                                      Expanded(
-                                        child: Text(
-                                          'remember_password'.tr(),
-                                          style: AppTypography.bodySmall
-                                              .copyWith(color: AppColors.textMid),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
+                            CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: Text('remember_password'.tr()),
+                              value: state.remember,
+                              onChanged: (value) => context
+                                  .read<LoginCubit>()
+                                  .rememberChanged(value ?? false),
                             ),
                             AccessibleControl(
                               label: 'forgot_password'.tr(),
-                              borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                              borderRadius: BorderRadius.circular(
+                                AppSpacing.radiusSm,
+                              ),
                               onTap: () {
-                                getIt<AnalyticsService>()
-                                    .track(AnalyticsService.forgotPasswordLinkClicked);
-                                Navigator.of(context).pushNamed(SignUpScreen.forgotRoute);
+                                getIt<AnalyticsService>().track(
+                                  AnalyticsService.forgotPasswordLinkClicked,
+                                );
+                                Navigator.of(
+                                  context,
+                                ).pushNamed(SignUpScreen.forgotRoute);
                               },
                               child: ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(minHeight: AppSpacing.touch),
+                                constraints: const BoxConstraints(
+                                  minHeight: AppSpacing.touch,
+                                ),
                                 child: Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: AppSpacing.sm,
+                                  ),
                                   child: Center(
                                     child: Text(
                                       'forgot_password'.tr(),
-                                      style: AppTypography.label
-                                          .copyWith(color: AppColors.cyan),
+                                      style: AppTypography.label.copyWith(
+                                        color: AppColors.linkOf(context),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -263,61 +265,35 @@ class _LoginViewState extends State<_LoginView> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.lg),
-                Row(
-                  children: [
-                    const Expanded(child: Divider()),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-                      child: Text(
-                        'or'.tr(),
-                        style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
-                      ),
-                    ),
-                    const Expanded(child: Divider()),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.md),
-                BaseerPrimaryButton(
-                  label: 'google'.tr(),
-                  tone: BaseerButtonTone.quiet,
-                  icon: Icons.g_mobiledata,
-                  onPressed: () async {
-                    await context
-                        .read<SessionCubit>()
-                        .signInWithGoogle(idToken: 'mock-google-id-token');
-                  },
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                BaseerPrimaryButton(
-                  label: 'apple'.tr(),
-                  tone: BaseerButtonTone.quiet,
-                  icon: Icons.apple,
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('apple_login_unavailable'.tr())),
-                    );
-                  },
-                ),
-                const SizedBox(height: AppSpacing.md),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
                       'no_account'.tr(),
-                      style: AppTypography.bodySmall.copyWith(color: AppColors.textMid),
+                      style: AppTypography.bodySmall.copyWith(
+                        color: AppColors.textMidOf(context),
+                      ),
                     ),
                     AccessibleControl(
                       label: 'signup'.tr(),
                       borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                      onTap: () => Navigator.of(context).pushNamed(SignUpScreen.route),
+                      onTap: () =>
+                          Navigator.of(context).pushNamed(SignUpScreen.route),
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: AppSpacing.touch),
+                        constraints: const BoxConstraints(
+                          minHeight: AppSpacing.touch,
+                        ),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.sm,
+                          ),
                           child: Center(
                             child: Text(
                               'signup'.tr(),
-                              style: AppTypography.label.copyWith(color: AppColors.cyan),
+                              style: AppTypography.label.copyWith(
+                                color: AppColors.linkOf(context),
+                              ),
                             ),
                           ),
                         ),
@@ -330,7 +306,9 @@ class _LoginViewState extends State<_LoginView> {
                   Text(
                     'remember_me_prefilled_note'.tr(),
                     textAlign: TextAlign.center,
-                    style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
+                    style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.textLowOf(context),
+                    ),
                   ),
                 ],
               ],

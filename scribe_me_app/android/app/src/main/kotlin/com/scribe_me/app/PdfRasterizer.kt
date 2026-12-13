@@ -61,7 +61,7 @@ class PdfRasterizer(private val cacheDir: File) {
                     // do not paint one; a JPEG of that comes out black.
                     bitmap.eraseColor(Color.WHITE)
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    val out = File(cacheDir, "pdf_page_${index + 1}.jpg")
+                    val out = File.createTempFile("baseer_pdf_", ".jpg", cacheDir)
                     FileOutputStream(out).use { stream ->
                         bitmap.compress(Bitmap.CompressFormat.JPEG, 88, stream)
                     }

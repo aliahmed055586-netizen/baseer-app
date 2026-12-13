@@ -20,9 +20,7 @@ import '../../../../core/theme/baseer_graphics.dart';
 ///
 /// Runs ML Kit face detection over the camera stream and speaks framing
 /// instructions ("centre your face", "move closer", "hold still") with haptics,
-/// auto-capturing when the face is centred and large enough. Falls back to a
-/// timed checklist if no camera is available on the host, so the flow is still
-/// fully exercisable.
+/// auto-capturing when the face is centred and large enough. Reports failures instead of guessing.
 class GuidedCameraScreen extends StatefulWidget {
   const GuidedCameraScreen({super.key});
 
@@ -38,7 +36,6 @@ class _GuidedCameraScreenState extends State<GuidedCameraScreen> {
   CameraController? _controller;
   FaceDetector? _detector;
   StreamSubscription<CameraImage>? _frames;
-  Timer? _fallbackTimer;
   Timer? _stableTimer;
   String? _savedPath;
   _Guidance _guidance = _Guidance.searching;
@@ -66,7 +63,10 @@ class _GuidedCameraScreenState extends State<GuidedCameraScreen> {
         imageFormatGroup: ImageFormatGroup.nv21,
       );
       await controller.initialize();
-      if (!mounted) return;
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
       setState(() => _controller = controller);
 
       try {
@@ -80,29 +80,15 @@ class _GuidedCameraScreenState extends State<GuidedCameraScreen> {
         );
         await controller.startImageStream(_onFrame);
       } on Object catch (e) {
-        AppLogger.instance.log('guided', 'ML Kit unavailable, using timed guidance: $e');
-        _startFallbackGuide();
+        AppLogger.instance.log('guided', 'ML Kit unavailable: $e');
+        if (mounted) _setGuidance(_Guidance.failed);
+        return;
       }
       _speak('place_face_in_frame'.tr());
     } on Object catch (e) {
       AppLogger.instance.log('guided', 'camera unavailable: $e');
-      if (mounted) setState(() => _guidance = _Guidance.failed);
-      _startFallbackGuide();
+      if (mounted) _setGuidance(_Guidance.failed);
     }
-  }
-
-  /// Timed checklist used when the camera or ML Kit is unavailable.
-  void _startFallbackGuide() {
-    _fallbackTimer?.cancel();
-    const steps = [_Guidance.center, _Guidance.closer, _Guidance.hold, _Guidance.perfect];
-    var index = 0;
-    _fallbackTimer = Timer.periodic(const Duration(milliseconds: 2200), (timer) {
-      if (!mounted) return;
-      setState(() => _guidance = steps[index % steps.length]);
-      _announceGuidance(_guidance);
-      index++;
-      if (index > steps.length) timer.cancel();
-    });
   }
 
   Future<void> _onFrame(CameraImage image) async {
@@ -111,7 +97,10 @@ class _GuidedCameraScreenState extends State<GuidedCameraScreen> {
     _processing = true;
     try {
       final input = _toInputImage(image);
-      if (input == null) return;
+      if (input == null) {
+        _setGuidance(_Guidance.failed);
+        return;
+      }
       final faces = await detector.processImage(input);
       if (!mounted) return;
       if (faces.isEmpty) {
@@ -140,6 +129,7 @@ class _GuidedCameraScreenState extends State<GuidedCameraScreen> {
         }
       }
     } on Object catch (e) {
+      if (mounted) _setGuidance(_Guidance.failed);
       AppLogger.instance.log('guided', 'frame processing failed: $e');
     } finally {
       _processing = false;
@@ -169,6 +159,7 @@ class _GuidedCameraScreenState extends State<GuidedCameraScreen> {
   }
 
   void _setGuidance(_Guidance next) {
+    if (next != _Guidance.hold && next != _Guidance.perfect) _stableFrames = 0;
     if (_guidance == next) return;
     setState(() => _guidance = next);
     if (next == _Guidance.perfect) {
@@ -238,7 +229,6 @@ class _GuidedCameraScreenState extends State<GuidedCameraScreen> {
   @override
   void dispose() {
     _frames?.cancel();
-    _fallbackTimer?.cancel();
     _stableTimer?.cancel();
     _controller?.dispose();
     _detector?.close();

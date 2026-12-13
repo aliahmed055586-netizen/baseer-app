@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -14,13 +15,20 @@ import 'app_logger.dart';
 /// point — the echo guard in [BargeInPolicy] is what keeps it from interrupting
 /// itself.
 class SpeechService {
-  SpeechService({SpeechToText? recognizer}) : _speech = recognizer ?? SpeechToText();
+  SpeechService({SpeechToText? recognizer})
+    : _speech = recognizer ?? SpeechToText();
 
   final SpeechToText _speech;
 
   bool _available = false;
   bool _initialized = false;
-  bool _listening = false;
+  Timer? _restart;
+  Duration _pause = const Duration(milliseconds: 1600);
+  Future<bool>? _starting;
+  int _session = 0;
+  final listeningState = ValueNotifier<bool>(false);
+  bool get _listening => listeningState.value;
+  set _listening(bool value) => listeningState.value = value;
   bool _keepAlive = false;
   bool _listeningWhenPaused = false;
   String _localeId = 'ar_EG';
@@ -63,9 +71,14 @@ class SpeechService {
 
   /// Initialises the recogniser and picks the best available Arabic locale.
   /// Returns false (with a log line) when recognition is unusable on this device.
-  Future<bool> init({String preferred = 'ar_EG'}) async {
-    if (_initialized) return _available;
-    _initialized = true;
+  Future<bool> init({String preferred = 'ar_EG'}) {
+    if (_initialized && _available) return Future.value(true);
+    return _starting ??= _initialize(preferred).whenComplete(() {
+      _starting = null;
+    });
+  }
+
+  Future<bool> _initialize(String preferred) async {
     try {
       _available = await _speech.initialize(
         onError: (error) {
@@ -96,6 +109,7 @@ class SpeechService {
         return false;
       }
       _localeId = await _resolveLocale(preferred);
+      _initialized = true;
       AppLogger.instance.log('stt', 'ready (locale $_localeId)');
       return true;
     } on Object catch (e) {
@@ -111,7 +125,7 @@ class SpeechService {
   /// Rate-limited: a recogniser that fails instantly (no mic permission, no
   /// language pack) would otherwise restart hundreds of times a minute.
   void _scheduleRestart(String reason) {
-    if (!_keepAlive) return;
+    if (!_keepAlive || _restart?.isActive == true) return;
     final now = DateTime.now();
     if (_restartWindow == null ||
         now.difference(_restartWindow!) > const Duration(minutes: 1)) {
@@ -119,13 +133,16 @@ class SpeechService {
       _restarts = 0;
     }
     if (_restarts >= maxRestartsPerMinute) {
-      AppLogger.instance.log('stt', 'restart cap reached ($reason) — continuous listening off');
+      AppLogger.instance.log(
+        'stt',
+        'restart cap reached ($reason) — continuous listening off',
+      );
       _keepAlive = false;
       return;
     }
     _restarts++;
     AppLogger.instance.log('stt', 'restart $_restarts after $reason');
-    Future<void>.delayed(restartDelay, () {
+    _restart = Timer(restartDelay, () {
       if (_keepAlive && !_listening) unawaited(listen());
     });
   }
@@ -138,11 +155,20 @@ class SpeechService {
       final locales = await _speech.locales();
       final ids = locales.map((l) => l.localeId).toList();
       for (final candidate in [preferred, ...preferredLocales]) {
-        if (ids.contains(candidate)) return candidate;
+        for (final id in ids) {
+          if (id.replaceAll('-', '_').toLowerCase() ==
+              candidate.replaceAll('-', '_').toLowerCase())
+            return id;
+        }
       }
-      final arabic = ids.where((id) => id.toLowerCase().startsWith('ar')).toList();
+      final arabic = ids
+          .where((id) => id.toLowerCase().startsWith('ar'))
+          .toList();
       if (arabic.isNotEmpty) {
-        AppLogger.instance.log('stt', 'no preferred Arabic locale; using ${arabic.first} of $ids');
+        AppLogger.instance.log(
+          'stt',
+          'no preferred Arabic locale; using ${arabic.first} of $ids',
+        );
         return arabic.first;
       }
       final system = await _speech.systemLocale();
@@ -155,13 +181,17 @@ class SpeechService {
 
   /// Opens the microphone. Safe to call repeatedly; a no-op while already listening.
   Future<void> listen({Duration? forDuration, Duration? pauseFor}) async {
+    final session = _session;
     if (!_initialized) await init();
-    if (!_available || _listening) return;
+    if (!_available || _listening || session != _session) return;
+    _restart?.cancel();
+    _pause = pauseFor ?? _pause;
     _keepAlive = true;
     try {
       _listening = true;
       await _speech.listen(
         onResult: (SpeechRecognitionResult result) {
+          if (session != _session || !_keepAlive) return;
           _results++;
           final text = result.recognizedWords;
           if (text.trim().isNotEmpty) {
@@ -177,7 +207,7 @@ class SpeechService {
           // `listen()` is deprecated.
           localeId: _localeId,
           listenFor: forDuration ?? const Duration(minutes: 10),
-          pauseFor: pauseFor ?? const Duration(seconds: 6),
+          pauseFor: _pause,
         ),
       );
       AppLogger.instance.log('stt', 'listening ($_localeId)');
@@ -185,6 +215,7 @@ class SpeechService {
       _listening = false;
       _lastError = '$e';
       AppLogger.instance.log('stt', 'listen failed: $e');
+      if (session == _session) _scheduleRestart('listen failed');
     }
   }
 
@@ -193,6 +224,8 @@ class SpeechService {
   /// Clears the keep-alive flag first: an intentional stop must not be undone by
   /// the auto-restart a moment later.
   Future<void> stop() async {
+    _session++;
+    _restart?.cancel();
     _keepAlive = false;
     if (!_available || !_listening) return;
     _listening = false;
@@ -205,6 +238,9 @@ class SpeechService {
 
   /// Drop the current utterance without acting on it.
   Future<void> cancel() async {
+    _session++;
+    _restart?.cancel();
+    _keepAlive = false;
     _listening = false;
     try {
       await _speech.cancel();

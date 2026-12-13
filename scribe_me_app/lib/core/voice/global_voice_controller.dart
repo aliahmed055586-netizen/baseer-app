@@ -7,6 +7,7 @@ import '../services/app_logger.dart';
 import 'screen_announcements.dart';
 import '../services/speech_service.dart';
 import '../services/voice_intent.dart';
+import '../services/object_search.dart';
 import '../services/voice_ui_service.dart';
 import 'ai_action_router.dart';
 import 'ai_voice_action_executor.dart';
@@ -16,10 +17,8 @@ import 'voice_command.dart';
 /// App-wide always-listening voice navigation.
 ///
 /// One controller owns the microphone for the whole shell and routes recognised
-/// phrases to navigation, document actions or questions. It deliberately yields
-/// the microphone to Live Assist, which runs its own recogniser for barge-in —
-/// two recognisers fighting over one microphone is how "voice control" ends up
-/// working in neither place.
+/// phrases to navigation, document actions or Live Assist. The same recogniser
+/// remains active during speech so explicit interruptions can be heard.
 class GlobalVoiceController {
   GlobalVoiceController({
     SpeechService? stt,
@@ -35,7 +34,7 @@ class GlobalVoiceController {
   /// app's own voice. Supplied by DI; null in tests, which set [speaking] directly.
   final ValueListenable<bool>? ttsSpeaking;
 
-  /// The Live Assist tab runs its own recogniser; index must match the shell.
+  /// The Live Assist tab index must match the shell.
   static const int liveTabIndex = 2;
 
   /// Wired by the shell.
@@ -43,6 +42,7 @@ class GlobalVoiceController {
 
   /// Wired by the shell: document actions and free-form questions.
   Future<void> Function(VoiceCommand command)? onDocumentCommand;
+  Future<void> Function()? onDocumentStop;
 
   /// Supplied by the shell: the live app state sent with every AI request, so the
   /// model can resolve "ده" and "شغّله" instead of guessing.
@@ -69,8 +69,13 @@ class GlobalVoiceController {
   final ValueNotifier<bool> speaking = ValueNotifier<bool>(false);
 
   bool enabled = true;
+  bool conversationActive = false;
 
   bool _started = false;
+  int _generation = 0;
+  int _turn = 0;
+  DateTime? _lastCut;
+  bool _cutPartial = false;
   bool _pausedForLive = false;
   int _handled = 0;
   int _tabIndex = 0;
@@ -100,16 +105,21 @@ class GlobalVoiceController {
   Future<void> start() async {
     // Deliberately not gated on the current tab any more: Go Live keeps the same
     // recogniser, so the microphone is open the moment the tab appears.
-    if (!enabled) return;
-    _stt.onResult = (text, isFinal) => _onRecognised(text, isFinal);
+    if (!enabled || conversationActive) return;
+    final generation = ++_generation;
+    _stt.onResult = (text, isFinal) {
+      if (generation == _generation) _onRecognised(text, isFinal);
+    };
     _attachSpeakingWatch();
     final ready = await _stt.init();
+    if (generation != _generation) return;
     if (!ready) {
       AppLogger.instance.log('voice', 'global nav unavailable: no recogniser');
       return;
     }
     await _stt.listen();
-    _started = true;
+    if (generation != _generation) return;
+    _started = _stt.isListening || _stt.keepAlive;
     AppLogger.instance.log('voice', 'global navigation listening (${_stt.localeId})');
   }
 
@@ -119,14 +129,17 @@ class GlobalVoiceController {
   /// what makes barge-in impossible, and the gate in [onRecognised] already keeps
   /// the app from mistaking its own voice for a request.
   Future<void> _handleUrgentStop(String transcript) async {
+    ++_turn;
     final wasSpeaking = speaking.value;
     _lastCommand = VoiceCommand(type: VoiceCommandType.stop, transcript: transcript);
-    await _voice.stop();
+    final silence = _voice.stop();
+    if (_tabIndex != liveTabIndex) await onDocumentStop?.call();
     if (_tabIndex == liveTabIndex && onLiveStop != null) {
       // Also pause the camera narration loop and drop the in-flight vision request,
       // or the next description arrives a second later and undoes the command.
       await onLiveStop!();
     }
+    await silence;
     AppLogger.instance.log(
       'voice',
       'urgent stop handled locally${wasSpeaking ? ' (interrupted speech)' : ''}',
@@ -140,6 +153,7 @@ class GlobalVoiceController {
     if (source == null) return;
     source.removeListener(_onTtsSpeakingChanged);
     source.addListener(_onTtsSpeakingChanged);
+    speaking.value = source.value;
   }
 
   void _onTtsSpeakingChanged() {
@@ -160,42 +174,58 @@ class GlobalVoiceController {
   /// Decides whether a recognised phrase may act right now.
   ///
   /// While the assistant is speaking, or within [selfHearingTail] of it finishing,
-  /// only an urgent interruption is honoured — everything else the microphone picks
-  /// up is the app's own voice, and acting on it would make the assistant answer
-  /// itself. That keeps barge-in alive while closing the self-hearing loop.
+  /// require an explicit interruption or wake phrase.
   void _onRecognised(String text, bool isFinal) {
-    // A stop word is acted on the instant it is heard, partial or final, before any
-    // other consideration — including while the assistant is mid-sentence.
-    if (VoiceActionParser.isUrgentStop(text)) {
-      unawaited(_handleUrgentStop(text));
-      return;
+    final now = DateTime.now();
+    final recent = _speechEndedAt == null ? null : now.difference(_speechEndedAt!);
+    final guarded = speaking.value || (recent != null && recent < selfHearingTail);
+    final normalized = VoiceIntentParser.normalize(text);
+    if (normalized.isEmpty) return;
+    final addressed = VoiceIntentParser.addressed(text);
+    final urgent = VoiceIntentParser.isUrgentStop(text);
+    // Delayed finals can arrive after the short acoustic tail. Ignore verbatim
+    // fragments of our own output, even if a document contains a stop command.
+    if (guarded && !addressed && !urgent) return;
+    if (guarded || (recent != null && recent.inMilliseconds < 1200)) {
+      final output = VoiceIntentParser.normalize(_voice.lastOutput);
+      if (' $output '.contains(' $normalized ') && !(urgent && normalized.split(' ').length == 1)) return;
     }
-
-    final speakingNow = speaking.value;
-    final sinceSpeechEnd = _speechEndedAt == null
-        ? null
-        : DateTime.now().difference(_speechEndedAt!);
-    final inTail = sinceSpeechEnd != null && sinceSpeechEnd < selfHearingTail;
-
-    if (speakingNow || inTail) {
-      // Not a stop word, and the assistant is (or just was) talking: that is the
-      // app hearing itself, not a command.
-      AppLogger.instance.log('voice', 'ignored self-hearing: "$text"');
-      return;
+    if (urgent || (addressed && guarded)) {
+      final duplicate = _cutPartial && _lastCut != null &&
+          now.difference(_lastCut!).inMilliseconds < 1800;
+      _cutPartial = !isFinal;
+      if (!duplicate) {
+        _lastCut = now;
+        _stt.noteInterruption();
+        unawaited(_handleUrgentStop(text));
+      }
+      if (!isFinal) return;
+      if (urgent) {
+        if (_tabIndex == liveTabIndex && VoiceIntentParser.wantsExplanation(text)) {
+          unawaited(onLiveVoice?.call('اشرح'));
+        }
+        return;
+      }
     }
-
-    // Only finals are acted on, or one sentence fires three or four commands.
-    if (isFinal) unawaited(handleTranscript(text));
+    if (!isFinal) return;
+    _cutPartial = false;
+    final command = addressed ? VoiceIntentParser.withoutWake(text) : text;
+    if (command.isNotEmpty) unawaited(handleTranscript(command));
   }
 
   Future<void> stop() async {
+    _generation++;
+    ++_turn;
+    _cutPartial = false;
+    _stt.onResult = null;
+    ttsSpeaking?.removeListener(_onTtsSpeakingChanged);
     _started = false;
     await _stt.stop();
     AppLogger.instance.log('voice', 'global navigation stopped');
   }
 
   Future<void> toggle() async {
-    if (listening) {
+    if (listening || (_started && _stt.keepAlive)) {
       enabled = false;
       await stop();
       await _voice.announce('تم إيقاف الاستماع الدائم', force: true);
@@ -203,7 +233,7 @@ class GlobalVoiceController {
     }
     enabled = true;
     await start();
-    await _voice.announce('الاستماع الدائم مفعّل', force: true);
+    await _voice.announce(listening ? 'الاستماع الدائم مفعّل' : 'مش قادر أشغّل الميكروفون.', force: true);
   }
 
   /// Called whenever the visible tab changes.
@@ -217,6 +247,7 @@ class GlobalVoiceController {
   /// anything until a session started, and how an utterance could arrive twice.
   Future<void> setScreen(int index) async {
     final was = _tabIndex;
+    if (was != index) ++_turn;
     _tabIndex = index;
     _pausedForLive = index == liveTabIndex;
     if (index == liveTabIndex) {
@@ -237,6 +268,7 @@ class GlobalVoiceController {
   /// they work offline, and only genuinely natural language pays for a round trip.
   Future<void> handleTranscript(String transcript, {bool isFinal = true}) async {
     if (!isFinal) return;
+    final turn = ++_turn;
     _handled++;
     _lastTranscript = transcript;
 
@@ -258,11 +290,30 @@ class GlobalVoiceController {
     final liveVoice = onLiveVoice;
     final inLive = _tabIndex == liveTabIndex;
 
+    if (inLive && liveVoice != null && (ObjectSearch.requestedTarget(transcript) != null ||
+        ObjectSearch.cancelRequested(transcript))) {
+      await liveVoice(transcript);
+      return;
+    }
+
     if (command.isNavigation) {
       await _runLocalCommand(command);
       return;
     }
 
+    if (inLive && liveVoice != null &&
+        (VoiceIntentParser.classify(transcript) == VoiceIntent.resume ||
+          (command.type == VoiceCommandType.question && VoiceIntentParser.cameraQuestion(transcript)))) {
+      await liveVoice(transcript);
+      return;
+    }
+    if (AppVoiceParser.pageNumber(transcript)!=null || AppVoiceParser.prepareBook(transcript) ||
+        (_tabIndex==0 && command.type==VoiceCommandType.question &&
+          (VoiceIntentParser.wantsExplanation(transcript) || RegExp(r'الكتاب|المستند|الملف|الفصل|المؤلف|الصفحة|document|book|chapter').hasMatch(transcript)) &&
+          contextProvider?.call().hasDocument==true)) {
+      await onDocumentCommand?.call(command);
+      return;
+    }
     final wantsCamera =
         VoiceIntentParser.isReadRequest(transcript) ||
         VoiceIntentParser.wantsExplanation(transcript);
@@ -286,13 +337,13 @@ class GlobalVoiceController {
     }
 
     // Document actions stay with the document, on every tab — including Go Live.
-    if (_isLocalCommand(command.type) && command.type != VoiceCommandType.read) {
+    if (_isLocalCommand(command.type)) {
       await _runLocalCommand(command);
       return;
     }
 
     // 4. Natural language: ask the AI what to do with the app.
-    if (await _routeWithAi(transcript)) return;
+    if (await _routeWithAi(transcript) || turn != _turn) return;
 
     // 5. AI unavailable (offline, no key, or unusable reply). On the camera tab the
     //    question is still answerable — from the frame — so it goes to Live Assist
@@ -321,6 +372,10 @@ class GlobalVoiceController {
 
   Future<void> _runLocalCommand(VoiceCommand command) async {
     if (command.isNavigation) {
+      if (command.tabIndex == null && executor?.onNavigateScreen != null) {
+        await executor!.onNavigateScreen!(command.type == VoiceCommandType.goSettings ? 'settings' : 'history');
+        return;
+      }
       _navigate(command);
       return;
     }
@@ -328,16 +383,14 @@ class GlobalVoiceController {
       await _voice.stop();
       return;
     }
-    if (command.type == VoiceCommandType.resume) {
-      await _voice.announce('تم الاستمرار');
-      return;
-    }
+
     await onDocumentCommand?.call(command);
   }
 
   /// Asks the AI to turn the utterance into an action and runs it.
   /// Returns false when there is nothing usable to run.
   Future<bool> _routeWithAi(String transcript) async {
+    final turn = _turn;
     final router = this.router;
     final executor = this.executor;
     final context = contextProvider;
@@ -345,14 +398,16 @@ class GlobalVoiceController {
 
     VoiceAction? action;
     try {
-      action = await router.route(transcript: transcript, context: context());
+      action = await router.route(transcript: transcript, context: context())
+          .timeout(const Duration(seconds: 4), onTimeout: () => null);
     } on Object catch (e) {
       AppLogger.instance.log('voice', 'AI routing failed: $e');
       return false;
     }
-    if (action == null) return false;
+    if (turn != _turn || action == null) return false;
 
     if (action.isNoop) {
+      if (_tabIndex == liveTabIndex && onLiveVoice != null) return false;
       // The model decided this is not an app action: answer it as a question.
       await onDocumentCommand?.call(
         VoiceCommand(type: VoiceCommandType.question, transcript: transcript),
@@ -377,8 +432,8 @@ class GlobalVoiceController {
   }
 
   Future<void> dispose() async {
-    speaking.dispose();
     await stop();
+    speaking.dispose();
     await _stt.dispose();
   }
 }

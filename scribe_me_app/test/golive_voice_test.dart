@@ -39,6 +39,9 @@ class _FakeSpeech extends SpeechService {
 }
 
 class _RecordingTts extends TtsService {
+  String output = '';
+  @override
+  String get lastOutput => output;
   final List<String> spoken = [];
   int stops = 0;
 
@@ -99,6 +102,7 @@ void main() {
 
     test('ordinary speech that merely contains those letters is not a stop', () {
       for (final phrase in [
+        'اقرالي العنوان بس من غير التفاصيل',
         'البستان جميل', // contains "بس"
         'وقفنا في الشارع', // "وقف" is a prefix of a different word
         'الأقفال مكسورة',
@@ -148,6 +152,7 @@ void main() {
     var liveStops = 0;
 
     setUp(() async {
+      liveStops = 0;
       stt = _FakeSpeech();
       tts = _RecordingTts();
       controller = GlobalVoiceController(stt: stt, voice: VoiceUiService(tts: tts));
@@ -164,6 +169,36 @@ void main() {
 
       expect(tts.stops, 1, reason: 'the stop must not wait for a final result');
       expect(liveStops, 1, reason: 'Go Live narration must pause too');
+    });
+
+    test('a partial interruption followed by its final pauses only once', () async {
+      liveStops = 0;
+      controller.speaking.value = true;
+      controller.handleRecognisedForTest('استنى', isFinal: false);
+      controller.handleRecognisedForTest('استنى يا بصير');
+      await pumpEventQueue();
+      expect(tts.stops, 1);
+      expect(liveStops, 1);
+    });
+
+    test('a spoken document containing stop must not interrupt itself', () async {
+      tts.output = 'الرسالة بتقول لو سمحت وقف هنا';
+      controller.speaking.value = true;
+      controller.handleRecognisedForTest('وقف هنا', isFinal: false);
+      controller.handleRecognisedForTest(tts.output);
+      await pumpEventQueue();
+      expect(tts.stops, 0);
+    });
+
+    test('wake phrase interrupts, then routes the final camera request once', () async {
+      final requests = <String>[];
+      controller.onLiveVoice = (text) async => requests.add(text);
+      controller.speaking.value = true;
+      controller.handleRecognisedForTest('يا بصير', isFinal: false);
+      controller.handleRecognisedForTest('يا بصير اقراهولي');
+      await pumpEventQueue();
+      expect(tts.stops, 1);
+      expect(requests, ['اقراهولي']);
     });
 
     test('a non-stop partial while speaking is treated as self-hearing', () async {
@@ -223,6 +258,15 @@ void main() {
       };
       controller.contextProvider = _context;
       controller.router = router;
+    });
+
+    test('object search and cancellation bypass the conversational router', () async {
+      for (final phrase in ['فين الكرسي؟','دورلي على الباب','الغي البحث']) {
+        await controller.handleTranscript(phrase);
+        expect(liveVoice.last, phrase);
+      }
+      expect(router.calls, 0);
+      expect(documentCommands, isEmpty);
     });
 
     test('"اقرأ" goes to the camera', () async {

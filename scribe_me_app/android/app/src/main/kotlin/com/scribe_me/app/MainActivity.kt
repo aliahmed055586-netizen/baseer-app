@@ -75,9 +75,16 @@ class MainActivity : FlutterFragmentActivity() {
         handleSendIntent(intent)
     }
 
+    private var liveOutput: LiveAudioOutput? = null
+    private var previewProcessor: PreviewProcessor? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        liveOutput?.dispose()
+        liveOutput = LiveAudioOutput(messenger)
+        previewProcessor?.dispose()
+        previewProcessor = PreviewProcessor(messenger)
 
         MethodChannel(messenger, CHANNEL_PDF).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -119,6 +126,21 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(copy)
                 }
                 else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(messenger, "baseer/files", io.flutter.plugin.common.StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue()).setMethodCallHandler { call, result ->
+            try {
+                val file = File(requireNotNull(call.argument<String>("path")))
+                require(file.isFile)
+                when (call.method) {
+                    "pdfText" -> result.success(LocalFiles.text(applicationContext, file))
+                    "videoFrame" -> result.success(LocalFiles.videoFrame(file, call.argument<Int>("index") ?: 0))
+                    else -> result.notImplemented()
+                }
+            } catch (_: Exception) {
+                result.error("FILE_UNREADABLE", null, null)
             }
         }
 
@@ -230,8 +252,10 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        // Meta glasses: methods + session/frames/audio_ready event channels.
-        MetaGlassesPlugin.getInstance(this, this).setupChannels(flutterEngine)
+        // The available glasses plugin renders synthetic frames, not hardware video.
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            MetaGlassesPlugin.getInstance(this, this).setupChannels(flutterEngine)
+        }
     }
 
     // ------------------------------------------------------------------ audio fx
@@ -354,6 +378,8 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        previewProcessor?.dispose()
+        liveOutput?.dispose()
         scoRouter.unregister()
         disableEchoCanceler()
         disableNoiseSuppressor()

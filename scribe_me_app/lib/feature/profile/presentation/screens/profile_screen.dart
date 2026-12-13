@@ -1,5 +1,6 @@
 import 'package:easy_localization/easy_localization.dart';
 import 'dart:ui' as ui;
+import '../../../../core/config/app_config.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -35,7 +36,10 @@ class ProfileScreen extends StatelessWidget {
       builder: (context, session) {
         final user = session.user;
         if (user == null) {
-          return const LoadingView();
+          return Center(child: BaseerPrimaryButton(
+            label: 'Settings'.tr(),
+            onPressed: () => Navigator.of(context).pushNamed(SettingsScreen.route),
+          ));
         }
         return RefreshIndicator(
           onRefresh: () => context.read<SessionCubit>().refreshProfile(),
@@ -60,20 +64,20 @@ class ProfileScreen extends StatelessWidget {
                             user.name.isEmpty ? user.username : user.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: AppTypography.section.copyWith(color: AppColors.textHi),
+                            style: AppTypography.section.copyWith(color: AppColors.textHiOf(context)),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             user.email,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
+                            style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context)),
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(width: AppSpacing.sm),
-                    BaseerPill(
+                    if (MediaQuery.textScalerOf(context).scale(16)<=20 && MediaQuery.sizeOf(context).width>=360) BaseerPill(
                       label: user.planName,
                       icon: user.isSubscribed ? Icons.workspace_premium : Icons.person_outline,
                       color: user.isSubscribed ? AppColors.emerald : AppColors.cyan,
@@ -87,16 +91,16 @@ class ProfileScreen extends StatelessWidget {
               // --- Plan + quota group ---
               BaseerSectionHeader(
                 title: 'Subscriptions'.tr(),
-                subtitle: user.isSubscribed ? 'active_subscription'.tr() : 'upgrade'.tr(),
+                subtitle: AppConfig.accounts ? user.planName : user.isSubscribed ? 'active_subscription'.tr() : 'upgrade'.tr(),
                 icon: Icons.workspace_premium_outlined,
               ),
               BaseerCard(
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => const SubscriptionScreen()),
+                  MaterialPageRoute<void>(settings: const RouteSettings(name:SubscriptionScreen.route),builder: (_) => const SubscriptionScreen()),
                 ),
-                semanticLabel: 'Subscriptions'.tr(),
+                semanticLabel: AppConfig.accounts ? null : 'Subscriptions'.tr(),
                 speakLabel: 'Subscriptions'.tr(),
-                child: Column(
+                child: AppConfig.accounts ? ListTile(leading:const Icon(Icons.pie_chart_outline),title:Text(context.locale.languageCode=='ar'?'استهلاك الشهر':'Monthly usage'),trailing:const Icon(Icons.chevron_right)) : Column(
                   children: [
                     _quotaRow(
                       icon: Icons.description_outlined,
@@ -129,7 +133,7 @@ class ProfileScreen extends StatelessWidget {
                 title: 'manage_profile'.tr(),
                 icon: Icons.manage_accounts_outlined,
               ),
-              _tile(
+              if(!AppConfig.accounts) _tile(
                 context,
                 icon: Icons.people_outline,
                 title: 'people'.tr(),
@@ -168,7 +172,7 @@ class ProfileScreen extends StatelessWidget {
                 context,
                 icon: Icons.support_agent_outlined,
                 title: 'Contact us'.tr(),
-                subtitle: 'report_an_issue_subtitle'.tr(),
+                subtitle: 'admin_whatsapp'.tr(),
                 route: ContactUsScreen.route,
               ),
               _tile(
@@ -201,7 +205,7 @@ class ProfileScreen extends StatelessWidget {
                 },
               ),
               const SizedBox(height: AppSpacing.sm),
-              AccessibleControl(
+              if(AppConfig.demo) AccessibleControl(
                 label: 'Delete Account'.tr(),
                 role: 'زر',
                 onTap: () => _confirmDeleteAccount(context),

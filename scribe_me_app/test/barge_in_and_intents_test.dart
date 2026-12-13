@@ -4,8 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:scribe_me_app/core/config/app_config.dart';
-import 'package:scribe_me_app/core/cubit/dev_mode_cubit.dart';
 import 'package:scribe_me_app/core/di/backend_resolver.dart';
 import 'package:scribe_me_app/core/services/app_logger.dart';
 import 'package:scribe_me_app/core/services/barge_in_policy.dart';
@@ -233,7 +231,6 @@ void main() {
     late PrefsService prefs;
     late HiveService hive;
     late MockBackend backend;
-    late DevModeCubit devMode;
     late LiveAssistRepository repo;
 
     setUp(() async {
@@ -246,10 +243,8 @@ void main() {
       hive = HiveService();
       await hive.init(path: tempDir.path);
       backend = MockBackend(hive, prefs);
-      devMode = DevModeCubit(prefs);
-      await devMode.setMode(AppMode.mock);
       repo = LiveAssistRepository(
-        BackendResolver(mock: backend, dev: backend, prod: backend, devMode: devMode),
+        BackendResolver(backend),
       );
     });
 
@@ -268,8 +263,8 @@ void main() {
           PlatformBridge(),
           TtsService(),
           const _Granting(),
-          VisionService(),
-          FrameGrabber(),
+          VisionService(geminiKey: 'test-only'),
+          FrameGrabber()..attach(() async => null),
           ChimeService(),
           _SilentSpeech(),
           vibration ?? VibrationService(backend: _RecordingVibrationBackend()),

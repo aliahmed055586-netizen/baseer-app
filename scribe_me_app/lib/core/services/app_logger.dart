@@ -15,6 +15,7 @@ class AppLogger {
   final ValueNotifier<List<String>> notifier = ValueNotifier<List<String>>([]);
 
   void log(String tag, String message) {
+    if (!kDebugMode) return;
     final ts = DateTime.now().toIso8601String().substring(11, 23);
     final line = '$ts [$tag] $message';
     _lines.addLast(line);

@@ -73,7 +73,7 @@ Future<void> _boot() async {
     AppLogger.instance.log('boot', 'hive unavailable, caches disabled: $e');
   }
 
-  final secure = SecureStorageService();
+  final secure = SecureStorageService()..namespace = '${AppConfig.mode.name}:${AppConfig.accounts ? 'baseer-v1' : AppConfig.apiUrl}:';
 
   // Stable device id for the API contract (created once, stored encrypted).
   // A Keystore failure must not be fatal: the id is regenerated instead.

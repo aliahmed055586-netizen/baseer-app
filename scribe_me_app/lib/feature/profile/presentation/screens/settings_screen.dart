@@ -14,6 +14,7 @@ import '../../../../core/widgets/app_widgets.dart';
 import '../../../dev_console/presentation/screens/dev_console_screen.dart';
 import '../../../people/presentation/screens/people_screen.dart';
 import '../../../../core/services/vision_service.dart';
+import '../../../../core/services/private_gateway.dart';
 import '../../../../core/storage/prefs_service.dart';
 import '../../../../core/services/vibration_service.dart';
 import '../../../../core/services/voice_ui_service.dart';
@@ -34,6 +35,19 @@ class SettingsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(AppSpacing.md),
         children: [
+          if(MediaQuery.accessibleNavigationOf(context))
+            AppCard(child:Text('reader_hint'.tr())),
+          StatefulBuilder(builder:(context,refresh){
+            final prefs=getIt<PrefsService>();
+            return AppCard(child:AccessibleSwitchTile(
+              title:'save_data'.tr(),subtitle:'save_data_info'.tr(),value:prefs.saveData,
+              onChanged:(value)async{
+                await prefs.setSaveData(value);
+                if(context.mounted)refresh((){});
+              },
+            ));
+          }),
+          const SizedBox(height:AppSpacing.md),
           SectionHeader(title: 'Themes'.tr()),
           BlocBuilder<ThemeCubit, ThemeState>(
             builder: (context, state) => AppCard(
@@ -123,11 +137,11 @@ class SettingsScreen extends StatelessWidget {
           SectionHeader(title: 'vision_provider'.tr()),
           AppCard(
             child: BlocBuilder<DevModeCubit, DevModeState>(
-              builder: (context, _) => RadioGroup<VisionProviderPreference>(
+              builder: (context, _) => StatefulBuilder(builder: (context, refresh) => RadioGroup<VisionProviderPreference>(
                 groupValue: getIt<VisionService>().preference,
                 onChanged: (value) async {
                   if (value == null) return;
-                  getIt<VisionService>().setPreference(value);
+                  refresh(() => getIt<VisionService>().setPreference(value));
                   await getIt<PrefsService>().setVisionProvider(value.name);
                 },
                 child: Column(
@@ -135,7 +149,7 @@ class SettingsScreen extends StatelessWidget {
                   children: [
                     Text(
                       'vision_provider_hint'.tr(),
-                      style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
+                      style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context)),
                     ),
                     const SizedBox(height: 12),
                     for (final option in const [
@@ -168,10 +182,10 @@ class SettingsScreen extends StatelessWidget {
                         AppColors.textLow,
                       ),
                     ])
-                      _providerCard(option.$1, option.$2, option.$3, option.$4, option.$5),
+                      _providerCard(context,option.$1, option.$2, option.$3, option.$4, option.$5),
                   ],
                 ),
-              ),
+              )),
             ),
           ),
           const SizedBox(height: AppSpacing.md),
@@ -216,11 +230,11 @@ class SettingsScreen extends StatelessWidget {
                               getIt<VoiceUiService>().enabled = value;
                               // Confirm out loud even when switching it off: a
                               // silent toggle would look like a broken switch.
-                              await getIt<VoiceUiService>().announce(
+                              if(!getIt<VoiceUiService>().screenReader)await getIt<VoiceUiService>().announce(
                                 value ? 'تم تفعيل النطق التلقائي للأزرار والشاشات' : 'تم إيقاف النطق التلقائي',
                                 force: true,
                               );
-                              setLocal(() {});
+                              if(context.mounted)setLocal(() {});
                             },
                           ),
                           const Divider(),
@@ -237,11 +251,11 @@ class SettingsScreen extends StatelessWidget {
                               } else {
                                 await controller.stop();
                               }
-                              await getIt<VoiceUiService>().announce(
-                                value ? 'تم تفعيل الاستماع الدائم' : 'تم إيقاف الاستماع الدائم',
+                              if(!getIt<VoiceUiService>().screenReader)await getIt<VoiceUiService>().announce(
+                                !value ? 'تم إيقاف الاستماع الدائم' : controller.listening ? 'الاستماع شغال' : 'مش قادر أشغل الميكروفون.',
                                 force: true,
                               );
-                              setLocal(() {});
+                              if(context.mounted)setLocal(() {});
                             },
                           ),
                         ],
@@ -266,7 +280,7 @@ class SettingsScreen extends StatelessWidget {
                             onChanged: (value) async {
                               vibration.alertsEnabled = value;
                               await getIt<PrefsService>().setVibrationAlerts(value);
-                              setLocal(() {});
+                              if(context.mounted)setLocal(() {});
                             },
                           ),
                           const SizedBox(height: 10),
@@ -281,13 +295,16 @@ class SettingsScreen extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.sm),
-                EgyptianVoiceSettingsCard(),
+                if (PrivateGateway.configured)
+                  ListenableBuilder(listenable: getIt<PrivateGateway>(),
+                    builder: (_, __) => EgyptianVoiceSettingsCard(key: ValueKey(getIt<PrivateGateway>().connected)))
+                else const EgyptianVoiceSettingsCard(),
               ],
             ),
           ),
           const SizedBox(height: AppSpacing.md),
-          SectionHeader(title: 'manage_profile'.tr()),
-          AppCard(
+          if(!AppConfig.accounts) SectionHeader(title: 'manage_profile'.tr()),
+          if(!AppConfig.accounts) AppCard(
             onTap: () => Navigator.of(context).pushNamed(PeopleScreen.route),
             child: ListTile(
               contentPadding: EdgeInsets.zero,
@@ -298,7 +315,7 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: AppSpacing.sm),
-          BlocBuilder<DevModeCubit, DevModeState>(
+          if (AppConfig.demo) BlocBuilder<DevModeCubit, DevModeState>(
             builder: (context, state) => AppCard(
               onTap: () => _openDevConsole(context),
               child: ListTile(
@@ -328,7 +345,7 @@ class SettingsScreen extends StatelessWidget {
   /// One vision-engine choice, as a card rather than a bare radio row: an icon,
   /// the name, what it costs the user, and a filled marker for the active one.
   /// The `RadioListTile` stays inside so the choice keeps its radio semantics.
-  Widget _providerCard(
+  Widget _providerCard(BuildContext context,
     VisionProviderPreference value,
     String titleKey,
     String descKey,
@@ -337,9 +354,9 @@ class SettingsScreen extends StatelessWidget {
   ) => Container(
         margin: const EdgeInsets.only(bottom: 12),
         decoration: BoxDecoration(
-          color: AppColors.surface,
+          color: AppColors.surfaceOf(context),
           borderRadius: AppSpacing.cardRadius,
-          border: Border.all(color: AppColors.border),
+          border: Border.all(color: AppColors.borderOf(context)),
         ),
         child: RadioListTile<VisionProviderPreference>(
           value: value,
@@ -347,13 +364,13 @@ class SettingsScreen extends StatelessWidget {
           secondary: BaseerIconBadge(icon: icon, color: color, size: 42),
           title: Text(
             titleKey.tr(),
-            style: AppTypography.label.copyWith(color: AppColors.textHi),
+            style: AppTypography.label.copyWith(color: AppColors.textHiOf(context)),
           ),
           subtitle: Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               descKey.tr(),
-              style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
+              style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context)),
             ),
           ),
         ),
@@ -389,6 +406,7 @@ class SettingsScreen extends StatelessWidget {
   }
 
   Future<void> _openDevConsole(BuildContext context) async {
+    if (!AppConfig.demo) return;
     final cubit = context.read<DevModeCubit>();
     if (cubit.state.active) {
       await Navigator.of(context).push(

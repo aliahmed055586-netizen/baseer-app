@@ -67,6 +67,8 @@
         android:requestLegacyExternalStorage="false"
         android:enableOnBackInvokedCallback="true">
 
+        <meta-data android:name="flutterEmbedding" android:value="2"/>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -80,10 +82,6 @@
             <meta-data
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme"/>
-            <meta-data
-                android:name="flutterEmbedding"
-                android:value="2"/>
-
             <!-- Disable Impeller to force OpenGLES fallback.
                  Impeller (the default Vulkan-based renderer since Flutter 3.22) crashes on
                  physical devices whose GPU drivers have incomplete Vulkan 1.1 support.

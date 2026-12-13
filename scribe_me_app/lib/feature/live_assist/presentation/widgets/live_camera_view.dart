@@ -1,6 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+import 'preview_stream.dart';
+import '../../../../core/services/scene_monitor.dart';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
+import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/di/injector.dart';
@@ -14,7 +19,7 @@ import '../../../../core/services/permission_service.dart';
 /// `CameraPreview`), not a simulated surface: the user has to be able to see the
 /// live environment on screen. Every failure path (permission denied, no camera
 /// hardware, busy device) is reported through [onUnavailable] so the caller can
-/// keep the simulated session running instead of showing a black rectangle.
+/// report loss of vision instead of inventing a scene.
 ///
 /// Lifecycle: the camera is released when the app goes to the background and
 /// re-acquired on resume (Android revokes camera access for backgrounded apps),
@@ -24,12 +29,20 @@ class LiveCameraView extends StatefulWidget {
   const LiveCameraView({
     super.key,
     this.onReady,
+    this.onScene,
+    this.onObject,
+    this.monitoring = false,
     this.onUnavailable,
+    this.onSuspended,
     this.lensDirection = CameraLensDirection.back,
   });
 
   /// Called once the preview is live.
+  final ValueChanged<SceneEvent>? onScene;
+  final VoidCallback? onObject;
+  final bool monitoring;
   final VoidCallback? onReady;
+  final VoidCallback? onSuspended;
 
   /// Called with a short reason when the preview cannot be shown.
   final ValueChanged<String>? onUnavailable;
@@ -41,18 +54,32 @@ class LiveCameraView extends StatefulWidget {
 }
 
 class _LiveCameraViewState extends State<LiveCameraView>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, AutomaticKeepAliveClientMixin<LiveCameraView> {
+  @override
+  bool get wantKeepAlive => true;
+
   CameraController? _controller;
+  PreviewStream? _stream;
+  bool _stillOnly = false;
+  Future<void>? _release;
   bool _starting = false;
+
+  @override
+  void didUpdateWidget(covariant LiveCameraView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.monitoring != widget.monitoring) _stream?.resetTracking();
+  }
+
+  bool _foreground = true;
+  int _revision = 0;
   bool _capturing = false;
-  bool _visible = true;
+  bool _visible = false;
   String? _reason;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _start();
   }
 
   @override
@@ -60,7 +87,7 @@ class _LiveCameraViewState extends State<LiveCameraView>
     super.didChangeDependencies();
     // A hidden IndexedStack child has its ticker disabled; treat that as
     // "not visible" so the camera is only held by the foregrounded tab.
-    final visible = TickerMode.valuesOf(context).enabled;
+    final visible = TickerMode.of(context);
     if (visible != _visible) {
       _visible = visible;
       if (visible) {
@@ -80,6 +107,7 @@ class _LiveCameraViewState extends State<LiveCameraView>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
     switch (state) {
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
@@ -91,37 +119,87 @@ class _LiveCameraViewState extends State<LiveCameraView>
     }
   }
 
-  Future<void> _start() async {
-    if (_starting || _controller != null || !mounted) return;
-    _starting = true;
+  // Probe once per view. Failure to read device metadata must not block vision.
+  late final Future<bool> _compact = _needsCompactCapture();
+
+  Future<bool> _needsCompactCapture() async {
+    if (!Platform.isAndroid) return false;
     try {
+      final info = await DeviceInfoPlugin().androidInfo.timeout(
+        const Duration(milliseconds: 500),
+      );
+      return info.isLowRamDevice ||
+          (info.physicalRamSize > 0 && info.physicalRamSize <= 3072);
+    } on Object {
+      return true;
+    }
+  }
+
+  Future<void> _start() async {
+    if (!_foreground ||
+        !_visible ||
+        _starting ||
+        _controller != null ||
+        !mounted)
+      return;
+    _starting = true;
+    final revision = _revision;
+    CameraController? pending;
+    try {
+      await _release;
+      if (!mounted || revision != _revision) return;
       final granted = await getIt<PermissionService>().ensureCamera();
+      if (!mounted || revision != _revision) return;
       if (!granted) {
         _fail('camera_permission_denied');
         return;
       }
-      final cameras = await availableCameras();
+      final cameras = await availableCameras().timeout(
+        const Duration(seconds: 5),
+      );
+      if (!mounted || revision != _revision) return;
       if (cameras.isEmpty) {
         _fail('no_camera_hardware');
         return;
       }
       final description = cameras.firstWhere(
         (camera) => camera.lensDirection == widget.lensDirection,
-        orElse: () => cameras.first,
+        orElse: () => throw StateError('Requested camera unavailable'),
       );
-      final controller = CameraController(
-        description,
-        // 720p: `medium` (480p) was too soft for the model to name small objects
-        // or read printed text, which is exactly what the user needs described.
-        ResolutionPreset.high,
-        enableAudio: false,
-        imageFormatGroup: ImageFormatGroup.jpeg,
-      );
-      await controller.initialize();
-      if (!mounted || !_visible) {
-        await controller.dispose();
-        return;
+      final compact = await _compact;
+      if (!mounted || revision != _revision) return;
+      // Keep the same rear lens. Retry only resolution failures, never permission errors.
+      for (final preset in [
+        if (!compact) ResolutionPreset.high,
+        ResolutionPreset.medium,
+      ]) {
+        final candidate = CameraController(
+          description,
+          preset,
+          enableAudio: false,
+          imageFormatGroup: _canStream
+              ? ImageFormatGroup.yuv420
+              : ImageFormatGroup.jpeg,
+        );
+        pending = candidate;
+        try {
+          await candidate.initialize().timeout(const Duration(seconds: 8));
+          break;
+        } on CameraException catch (error) {
+          if (error.code.startsWith('CameraAccess')) rethrow;
+          if (preset == ResolutionPreset.medium) {
+            if (!_canStream) rethrow;
+            _stillOnly = true;
+            _revision++;
+            return;
+          }
+          await candidate.dispose();
+          pending = null;
+          if (!mounted || revision != _revision) return;
+        }
       }
+      final controller = pending;
+      if (!mounted || revision != _revision || controller == null) return;
       // Sharp, well-exposed frames: continuous autofocus + auto exposure. Both
       // are best-effort — some devices/lenses reject them.
       try {
@@ -132,13 +210,18 @@ class _LiveCameraViewState extends State<LiveCameraView>
       try {
         await controller.setExposureMode(ExposureMode.auto);
       } on Object catch (e) {
-        AppLogger.instance.log('camera', 'setExposureMode(auto) unsupported: $e');
+        AppLogger.instance.log(
+          'camera',
+          'setExposureMode(auto) unsupported: $e',
+        );
       }
       try {
         await controller.setFlashMode(FlashMode.off);
       } on Object catch (_) {
         // Flash control is optional; ignore devices without one.
       }
+      if (!mounted || revision != _revision) return;
+      pending = null;
       final preview = controller.value.previewSize;
       AppLogger.instance.log(
         'camera',
@@ -150,14 +233,61 @@ class _LiveCameraViewState extends State<LiveCameraView>
         _controller = controller;
         _reason = null;
       });
-      // Let the Live Assist vision loop pull frames from this controller.
-      getIt<FrameGrabber>().attach(_captureFrame);
+      final frames = getIt<FrameGrabber>();
+      if (_canStream && controller.supportsImageStreaming()) {
+        late final PreviewStream stream;
+        stream = PreviewStream(
+          controller,
+          () => widget.monitoring,
+          (event) => widget.onScene?.call(event),
+          () => widget.onObject?.call(),
+          () {
+            if (identical(stream, _stream)) unawaited(_useStills());
+          },
+        );
+        _stream = stream;
+        try {
+          await stream.start().timeout(const Duration(seconds: 3));
+        } on Object {
+          if (identical(_stream, stream)) await _useStills();
+          return;
+        }
+        if (!mounted || revision != _revision || !identical(stream, _stream))
+          return;
+        frames.attach(
+          () => stream.grab(),
+          detail: () => stream.grab(detail: true),
+        );
+      } else {
+        frames.attach(_captureFrame);
+      }
       widget.onReady?.call();
     } on Object catch (e) {
-      _fail('$e');
+      if (revision == _revision) _fail('$e');
     } finally {
+      try {
+        await pending?.dispose();
+      } on Object {
+        AppLogger.instance.log('camera', 'initialization cleanup failed');
+      }
       _starting = false;
+      if (mounted && revision != _revision) _start();
     }
+  }
+
+  bool get _canStream =>
+      Platform.isAndroid &&
+      !_stillOnly &&
+      widget.lensDirection == CameraLensDirection.back;
+
+  Future<void> _useStills() async {
+    _stillOnly = true;
+    AppLogger.instance.log(
+      'camera',
+      'preview analysis unsupported or stalled; using still captures',
+    );
+    await _stop();
+    if (mounted && _visible && _foreground) unawaited(_start());
   }
 
   void _fail(String reason) {
@@ -168,10 +298,27 @@ class _LiveCameraViewState extends State<LiveCameraView>
   }
 
   Future<void> _stop() async {
+    _revision++;
     final controller = _controller;
     _controller = null;
-    getIt<FrameGrabber>().detach();
+    _stream?.close();
+    _stream = null;
     if (controller == null) return;
+    getIt<FrameGrabber>().detach();
+    widget.onSuspended?.call();
+    await (_release = _disposeCamera(controller));
+  }
+
+  Future<void> _disposeCamera(CameraController controller) async {
+    if (controller.value.isStreamingImages) {
+      try {
+        await controller.stopImageStream().timeout(
+          const Duration(milliseconds: 800),
+        );
+      } on Object {
+        AppLogger.instance.log('camera', 'stream stop failed');
+      }
+    }
     try {
       await controller.dispose();
       AppLogger.instance.log('camera', 'preview released');
@@ -191,8 +338,20 @@ class _LiveCameraViewState extends State<LiveCameraView>
     _capturing = true;
     try {
       final file = await controller.takePicture();
-      final bytes = await file.readAsBytes();
-      AppLogger.instance.log('camera', 'frame captured (${bytes.length} bytes)');
+      final Uint8List bytes;
+      try {
+        bytes = await file.readAsBytes();
+      } finally {
+        try {
+          await File(file.path).delete();
+        } on FileSystemException {
+          AppLogger.instance.log('camera', 'temporary frame cleanup failed');
+        }
+      }
+      AppLogger.instance.log(
+        'camera',
+        'frame captured (${bytes.length} bytes)',
+      );
       return bytes;
     } on Object catch (e) {
       AppLogger.instance.log('camera', 'takePicture failed: $e');
@@ -204,6 +363,7 @@ class _LiveCameraViewState extends State<LiveCameraView>
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final controller = _controller;
     if (controller != null && controller.value.isInitialized) {
       final preview = controller.value.previewSize;
@@ -234,20 +394,24 @@ class _LiveCameraViewState extends State<LiveCameraView>
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              _reason == null ? Icons.photo_camera_outlined : Icons.no_photography_outlined,
+              _reason == null
+                  ? Icons.photo_camera_outlined
+                  : Icons.no_photography_outlined,
               color: Colors.white70,
               size: 28,
             ),
             const SizedBox(height: 8),
             Text(
-              _reason == null ? 'Starting camera…' : 'Camera unavailable — simulated view',
+              _reason == null ? 'جاري تشغيل الكاميرا…' : 'الكاميرا غير متاحة',
               style: theme.textTheme.bodySmall?.copyWith(color: Colors.white70),
             ),
             if (_reason != null) ...[
               const SizedBox(height: 4),
               Text(
                 _reason!,
-                style: theme.textTheme.labelSmall?.copyWith(color: Colors.white38),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: Colors.white38,
+                ),
               ),
             ],
           ],

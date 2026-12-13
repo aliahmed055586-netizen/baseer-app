@@ -40,7 +40,7 @@ class _FakeVision extends VisionService {
   int calls = 0;
 
   @override
-  Future<VisionDescription> readText(Uint8List jpeg) async {
+  Future<VisionDescription> readText(Uint8List jpeg,{CancelToken? cancelToken}) async {
     final text = answers[calls < answers.length ? calls : answers.length - 1];
     calls++;
     return VisionDescription(text: text, source: VisionSource.remote);
@@ -237,12 +237,13 @@ void main() {
         () async {
       final adapter = _FixedAdapter(500, '{"error":"boom"}');
       final dio = Dio()..httpClientAdapter = adapter;
-      final vision = VisionService(dio: dio, geminiKey: 'key')
+      final vision = VisionService(dio: dio, geminiKey: 'key', apiKey: 'nvidia')
         ..setPreference(VisionProviderPreference.gemini);
 
       final result = await vision.readText(Uint8List.fromList(const [9, 9, 9]));
 
       expect(result.source, VisionSource.unavailable);
+      expect(adapter.requestedUrls.single, contains('generativelanguage.googleapis.com'));
       expect(result.note, 'ocr_unavailable');
       expect(result.hasText, isFalse);
     });
@@ -382,7 +383,7 @@ void main() {
       expect(result.note, 'ask_unavailable');
     });
 
-    test('auto tries NVIDIA first, Gemini only when NVIDIA is unconfigured', () async {
+    test('auto tries NVIDIA after Gemini fails for camera questions', () async {
       final adapter = _FixedAdapter(500, '{"error":"boom"}');
       final dio = Dio()..httpClientAdapter = adapter;
       final vision = VisionService(
@@ -398,10 +399,9 @@ void main() {
         arabic: true,
       );
 
-      // NVIDIA is the product's vision engine: a Gemini key lying around must
-      // not take precedence over a configured NVIDIA path.
-      expect(adapter.requestedUrls, hasLength(1));
-      expect(adapter.requestedUrls.single, contains('nvidia'));
+      expect(adapter.requestedUrls, hasLength(2));
+      expect(adapter.requestedUrls.first, contains('generativelanguage.googleapis.com'));
+      expect(adapter.requestedUrls.last, contains('nvidia'));
       expect(result.source, anyOf(VisionSource.onDevice, VisionSource.unavailable));
     });
   });

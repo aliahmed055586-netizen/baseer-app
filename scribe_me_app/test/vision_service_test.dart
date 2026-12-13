@@ -22,7 +22,7 @@ void main() {
       expect(text, contains('باب'));
       // No English label may survive into an Arabic sentence.
       expect(text, isNot(contains('Chair')));
-      expect(text, startsWith('أرى أمامك'));
+      expect(text, startsWith('ظاهر في الصورة'));
     });
 
     test('Arabic: a hazard leads with a warning', () {

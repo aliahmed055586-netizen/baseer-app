@@ -1,5 +1,7 @@
 import 'package:flutter/widgets.dart';
 
+import '../config/app_config.dart';
+
 /// What to say when a screen appears: its name, and the actions available on it.
 class ScreenAnnouncement {
   const ScreenAnnouncement(this.name, this.summary, {this.options = const []});
@@ -30,8 +32,14 @@ class ScreenAnnouncements {
   static const List<ScreenAnnouncement> tabs = [
     ScreenAnnouncement(
       'الرئيسية',
-      'من هنا ترفع ملفاتك وصورك وتسمعها.',
-      options: ['ارفع ملف', 'اختر صورة', 'اقرألي الملف', 'لخّصلي الملف', 'الملفات المحفوظة'],
+      'افتح كتاب أو صورة واسمع النص. شغّل الأوامر الصوتية من زر الميكروفون.',
+      options: [
+        'افتح كتاب',
+        'اختر صورة',
+        'صوّر ورقة',
+        'اقرألي الملف',
+        'لخّصلي الملف',
+      ],
     ),
     ScreenAnnouncement(
       'صور واقرأ',
@@ -46,7 +54,7 @@ class ScreenAnnouncements {
     ScreenAnnouncement(
       'حسابي',
       'بياناتك وإعدادات التطبيق.',
-      options: ['الإعدادات', 'الأشخاص', 'الاشتراك', 'تسجيل الخروج'],
+      options: ['الإعدادات', 'تواصل مع الإدارة', 'الاشتراك', 'تسجيل الخروج'],
     ),
   ];
 
@@ -54,7 +62,12 @@ class ScreenAnnouncements {
     '/login': ScreenAnnouncement(
       'تسجيل الدخول',
       'أدخل بريدك وكلمة المرور للدخول.',
-      options: ['البريد الإلكتروني', 'كلمة المرور', 'تسجيل الدخول', 'إنشاء حساب'],
+      options: [
+        'البريد الإلكتروني',
+        'كلمة المرور',
+        'تسجيل الدخول',
+        'إنشاء حساب',
+      ],
     ),
     '/SignUpScreen': ScreenAnnouncement(
       'إنشاء حساب',
@@ -68,8 +81,8 @@ class ScreenAnnouncements {
     ),
     '/sessionRecovery': ScreenAnnouncement(
       'استعادة الجلسة',
-      'هل تريد متابعة جلستك السابقة؟',
-      options: ['متابعة', 'بدء من جديد'],
+      'انتهت صلاحية الجلسة.',
+      options: ['تسجيل الدخول', 'تواصل مع الدعم'],
     ),
     '/onboarding': ScreenAnnouncement(
       'الترحيب',
@@ -112,9 +125,13 @@ class ScreenAnnouncements {
     '/contactUs': ScreenAnnouncement(
       'اتصل بنا',
       'أرسل ملاحظاتك أو مشكلتك.',
-      options: ['الموضوع', 'الرسالة', 'إرسال'],
+      options: ['الإبلاغ عن مشكلة', 'اقتراح ميزة', 'واتساب'],
     ),
-    '/aboutUs': ScreenAnnouncement('عن التطبيق', 'معلومات عن بصير.', options: ['رجوع']),
+    '/aboutUs': ScreenAnnouncement(
+      'عن التطبيق',
+      'معلومات عن بصير.',
+      options: ['رجوع'],
+    ),
     '/console': ScreenAnnouncement(
       'لوحة المطور',
       'أدوات تشخيصية.',
@@ -132,13 +149,41 @@ class ScreenAnnouncements {
     ),
   };
 
-  static ScreenAnnouncement forTab(int index) =>
-      index >= 0 && index < tabs.length
-          ? tabs[index]
-          : const ScreenAnnouncement('قسم غير معروف', '');
+  static ScreenAnnouncement forTab(int index) {
+    if (AppConfig.standalone && index == 3) {
+      return const ScreenAnnouncement(
+        'حسابي',
+        'استخدام بدون حساب.',
+        options: ['الإعدادات'],
+      );
+    }
+    return index >= 0 && index < tabs.length
+        ? tabs[index]
+        : const ScreenAnnouncement('قسم غير معروف', '');
+  }
 
-  static ScreenAnnouncement? forRoute(String? name) =>
-      name == null ? null : routes[name];
+  static ScreenAnnouncement? forRoute(String? name) {
+    if (name == '/navBar') return forTab(AppConfig.standalone ? 2 : 0);
+    if (name == '/ResetPassword')
+      return AppConfig.accounts
+          ? const ScreenAnnouncement(
+              'مساعدة الحساب',
+              'تواصل مع الإدارة على واتساب. ما تبعتش كلمة السر لأي حد.',
+              options: ['واتساب'],
+            )
+          : routes['/forgotPassword'];
+    if (AppConfig.accounts && name == '/subscribation')
+      return const ScreenAnnouncement(
+        'الباقة والاستهلاك',
+        'راجع استهلاك الشهر أو تواصل مع الإدارة.',
+        options: ['تحديث', 'واتساب'],
+      );
+    if (!AppConfig.demo &&
+        (name == '/glassesSetup' || name == '/subscribation')) {
+      return const ScreenAnnouncement('الميزة غير متاحة حالياً', '');
+    }
+    return name == null ? null : routes[name];
+  }
 }
 
 /// Speaks each screen as it appears, using the router rather than each screen.

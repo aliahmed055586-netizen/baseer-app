@@ -47,10 +47,10 @@ class PrefsService {
   String get themeMode => _prefs.getString(_kThemeMode) ?? 'light';
   Future<void> setThemeMode(String value) => _prefs.setString(_kThemeMode, value);
 
-  String get appLanguage => _prefs.getString(_kAppLanguage) ?? 'en';
+  String get appLanguage => _prefs.getString(_kAppLanguage) == 'en' ? 'en' : 'ar';
   Future<void> setAppLanguage(String value) => _prefs.setString(_kAppLanguage, value);
 
-  String get descriptionLanguage => _prefs.getString(_kDescriptionLanguage) ?? 'en';
+  String get descriptionLanguage => _prefs.getString(_kDescriptionLanguage) ?? 'ar';
   Future<void> setDescriptionLanguage(String v) => _prefs.setString(_kDescriptionLanguage, v);
 
   bool get haptics => _prefs.getBool(_kHaptics) ?? true;
@@ -62,7 +62,7 @@ class PrefsService {
   bool get devModeActive => _prefs.getBool(_kDevMode) ?? false;
   Future<void> setDevModeActive(bool v) => _prefs.setBool(_kDevMode, v);
 
-  String get serverMode => _prefs.getString(_kServerMode) ?? 'mock';
+  String get serverMode => _prefs.getString(_kServerMode) ?? 'prod';
   Future<void> setServerMode(String v) => _prefs.setString(_kServerMode, v);
 
   String get cameraMode => _prefs.getString(_kCameraMode) ?? 'photo';
@@ -139,6 +139,8 @@ class PrefsService {
 
   /// Always-listening voice navigation across the whole app.
   bool get globalVoice => _prefs.getBool(_kGlobalVoice) ?? true;
+  bool get saveData => _prefs.getBool('save_data') ?? false;
+  Future<void> setSaveData(bool value) => _prefs.setBool('save_data', value);
   Future<void> setGlobalVoice(bool value) => _prefs.setBool(_kGlobalVoice, value);
 
   bool get liveAssistAudioEnabled => _prefs.getBool(_kLiveAssistAudio) ?? true;
@@ -148,6 +150,8 @@ class PrefsService {
   ///
   /// Defaults: male voice, slow pace, clear prosody. For a blind user in long
   /// sessions, "clear and unhurried" is the safer default than "fast".
+  bool get cloudSpeech => _prefs.getBool('cloud_speech') ?? false;
+  Future<void> setCloudSpeech(bool value) => _prefs.setBool('cloud_speech', value);
   String get egyptianVoice => _prefs.getString(_kEgyptianVoice) ?? 'male';
   Future<void> setEgyptianVoice(String v) => _prefs.setString(_kEgyptianVoice, v);
 

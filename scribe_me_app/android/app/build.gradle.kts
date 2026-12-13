@@ -82,4 +82,6 @@ flutter {
 dependencies {
     // Used by the host activity: ContextCompat / ActivityCompat / NotificationCompat.
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("com.google.mlkit:object-detection:17.0.2")
 }

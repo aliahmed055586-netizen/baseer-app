@@ -25,6 +25,24 @@ class EgyptianVoiceSettingsCard extends StatefulWidget {
 
 class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
   late EgyptianSpeechConfig _config;
+  final _player = GetIt.instance<AzureTtsPlayer>();
+
+  Future<void> _toggleCloud(bool enabled) async {
+    setState(() => _player.enabled = enabled);
+    final voice = GetIt.instance<VoiceUiService>();
+    await Future.wait([
+      voice.stop(),
+      GetIt.instance<PrefsService>().setCloudSpeech(enabled),
+    ]);
+    if (mounted && _player.enabled == enabled) {
+      await voice.announce(
+        enabled
+            ? 'هجرب الصوت المصري. لو الخدمة مش متاحة هستخدم صوت الموبايل.'
+            : 'رجعنا لصوت الموبايل.',
+        force: true,
+      );
+    }
+  }
 
   @override
   void initState() {
@@ -41,17 +59,18 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
   Future<void> _apply(EgyptianSpeechConfig next) async {
     setState(() => _config = next);
     final prefs = GetIt.instance<PrefsService>();
-    await prefs.setEgyptianVoice(next.voice.prefValue);
-    await prefs.setEgyptianPace(next.pace.name);
-    await prefs.setEgyptianProsody(next.prosody.name);
-    if (GetIt.instance.isRegistered<AzureTtsPlayer>()) {
-      await GetIt.instance<AzureTtsPlayer>().applyConfig(next);
-    }
+    await Future.wait([
+      prefs.setEgyptianVoice(next.voice.prefValue),
+      prefs.setEgyptianPace(next.pace.name),
+      prefs.setEgyptianProsody(next.prosody.name),
+      _player.applyConfig(next),
+    ]);
+    if (!mounted || _config != next || !_player.enabled) return;
     AppLogger.instance.log('settings', 'egyptian voice → $next');
     // The confirmation is spoken with the new settings, so it doubles as a
     // preview: "شاكر، بطيء" is exactly what the user will hear from now on.
     await GetIt.instance<VoiceUiService>().announce(
-      'الصوت الجديد جاهز: ${next.voice.displayName}، ${next.pace.label}',
+      'تجربة ${next.voice.description}، ${next.pace.label}',
       force: true,
     );
   }
@@ -62,45 +81,48 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'صوت المساعد',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
+          Text('صوت المساعد', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: AppSpacing.xs),
-          Text(
-            'صوت مصري طبيعي. اختار الصوت والسرعة، والتغيير بيتطبق فوراً.',
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: AppColors.textLow),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          _OptionRow<EgyptianVoice>(
-            title: 'نوع الصوت',
-            options: EgyptianVoice.values,
-            selected: _config.voice,
-            labelOf: (v) => '${v.displayName} — ${v.description}',
-            onSelected: (v) => _apply(_config.copyWith(voice: v)),
-          ),
-          const Divider(),
-          _OptionRow<SpeechPace>(
-            title: 'سرعة الكلام',
-            options: SpeechPace.values,
-            selected: _config.pace,
-            labelOf: (v) => v.label,
-            onSelected: (v) => _apply(_config.copyWith(pace: v)),
-          ),
-          const Divider(),
-          AccessibleSwitchTile(
-            title: 'وضوح النطق',
-            subtitle: 'وقفات قصيرة عند النقاط لتحسين الفهم',
-            value: _config.prosody == ProsodyLevel.clear,
-            onChanged: (on) => _apply(
-              _config.copyWith(
-                prosody: on ? ProsodyLevel.clear : ProsodyLevel.natural,
+          if (!_player.hasProxy)
+            const Text(
+              'بصير بيستخدم صوت الموبايل. خدمة الصوت المصري السحابية مش متوصلة.',
+            )
+          else
+            AccessibleSwitchTile(
+              title: 'الصوت المصري السحابي',
+              subtitle:
+                  'بيبعت النص المنطوق، بما فيه محتوى الملفات، لخدمة الصوت. لو الاتصال فشل هنستخدم صوت الموبايل.',
+              value: _player.enabled,
+              onChanged: _toggleCloud,
+            ),
+          if (_player.hasProxy && _player.enabled) ...[
+            _OptionRow<EgyptianVoice>(
+              title: 'نوع الصوت',
+              options: EgyptianVoice.values,
+              selected: _config.voice,
+              labelOf: (v) => v.description,
+              onSelected: (v) => _apply(_config.copyWith(voice: v)),
+            ),
+            const Divider(),
+            _OptionRow<SpeechPace>(
+              title: 'سرعة الكلام',
+              options: SpeechPace.values,
+              selected: _config.pace,
+              labelOf: (v) => v.label,
+              onSelected: (v) => _apply(_config.copyWith(pace: v)),
+            ),
+            const Divider(),
+            AccessibleSwitchTile(
+              title: 'وضوح النطق',
+              subtitle: 'وقفات قصيرة عند النقاط مع صوت Azure',
+              value: _config.prosody == ProsodyLevel.clear,
+              onChanged: (on) => _apply(
+                _config.copyWith(
+                  prosody: on ? ProsodyLevel.clear : ProsodyLevel.natural,
+                ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     );

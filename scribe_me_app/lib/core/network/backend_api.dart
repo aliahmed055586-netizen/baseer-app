@@ -6,10 +6,7 @@ import '../models/user_model.dart';
 
 /// The complete backend contract (see API_AND_DATA.md).
 ///
-/// Two implementations exist and are swapped at runtime from the Dev Console:
-///   * `ApiClient`     — real HTTP/Multiplexed calls through Dio (prod/dev)
-///   * `MockBackend`   — deterministic local simulation (default), so every
-///                       screen and flow works with no server and no network
+/// A debug demo may explicitly bind MockBackend; other builds use ApiClient.
 abstract class BackendApi {
   /// Human-readable label for the Dev Console / diagnostics.
   String get label;
@@ -21,7 +18,6 @@ abstract class BackendApi {
     required String password,
     required String username,
   });
-  Future<AuthSession> signInWithGoogle({required String idToken, String? email});
   Future<void> logout();
   Future<void> forgotPassword({required String email});
   Future<void> changePassword({required String currentPassword, required String newPassword});

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../core/services/vision_service.dart';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injector.dart';
 import '../../../../core/models/media_models.dart';
 import '../../../../core/services/analytics_service.dart';
@@ -26,7 +28,12 @@ class SnapScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
-      create: (_) => SnapCubit(getIt<MediaRepository>(), getIt<PrefsService>())..loadPrompts(),
+      create: (_) {
+        final cubit = SnapCubit(getIt<MediaRepository>(), getIt<PrefsService>(),
+            vision: AppConfig.localMedia ? getIt<VisionService>() : null);
+        if (!AppConfig.localMedia) cubit.loadPrompts();
+        return cubit;
+      },
       child: const _SnapView(),
     );
   }
@@ -42,14 +49,19 @@ class _SnapView extends StatefulWidget {
 class _SnapViewState extends State<_SnapView> {
   final _question = TextEditingController();
 
+  bool _introduced = false;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_introduced || !TickerMode.of(context)) return;
+    _introduced = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
       final prefs = getIt<PrefsService>();
       if (!prefs.snapOnboardingShown && mounted) {
         await prefs.markSnapOnboarding();
-        if (mounted) _showHowTo();
+        if (mounted && TickerMode.of(context)) _showHowTo();
       }
     });
   }
@@ -64,7 +76,8 @@ class _SnapViewState extends State<_SnapView> {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      builder: (context) => Padding(
+      isScrollControlled:true, useSafeArea:true,
+      builder: (context) => SingleChildScrollView(
         padding: const EdgeInsets.all(AppSpacing.lg),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -148,7 +161,12 @@ class _SnapViewState extends State<_SnapView> {
             onPressed: () => cubit.pick(fromCamera: false, multiple: true),
           ),
           const SizedBox(height: 12),
-          BaseerHeroActionTile(
+          if (AppConfig.localMedia) BaseerHeroActionTile(
+            title:'sample_video'.tr(),subtitle:'sample_video_hint'.tr(),
+            icon:Icons.video_library_outlined,gradient:AppColors.brandGradient,
+            speakLabel:'وصف لقطات من فيديو من المعرض، من غير تحليل الصوت',onTap:cubit.pickVideo,
+          ),
+          if (!AppConfig.localMedia) BaseerHeroActionTile(
             title: 'add_video_link'.tr(),
             subtitle: 'video_link_hint'.tr(),
             icon: Icons.link,
@@ -157,6 +175,7 @@ class _SnapViewState extends State<_SnapView> {
             onTap: _promptLink,
           ),
           if (state.busy) ...[
+            if(AppConfig.localMedia) OutlinedButton(onPressed:cubit.reset,child:Text('cancel'.tr())),
             const SizedBox(height: AppSpacing.md),
             BaseerCard(
               borderColor: AppColors.cyan.withValues(alpha: 0.4),
@@ -180,15 +199,12 @@ class _SnapViewState extends State<_SnapView> {
                           padding: const EdgeInsets.symmetric(horizontal: 24),
                           child: Semantics(
                             liveRegion: true,
-                            label: state.description?.isProcessing == true
-                                ? 'video_description_processing'.tr()
-                                : 'image_description_processing'.tr(),
                             child: Text(
-                              state.description?.isProcessing == true
-                                  ? 'video_description_processing'.tr()
+                              (AppConfig.localMedia || state.description?.isProcessing == true)
+                                  ? (AppConfig.localMedia?'media_analyzing':'video_description_processing').tr()
                                   : 'image_description_processing'.tr(),
                               textAlign: TextAlign.center,
-                              style: AppTypography.label.copyWith(color: AppColors.textHi),
+                              style: AppTypography.label.copyWith(color: AppColors.textHiOf(context)),
                             ),
                           ),
                         ),
@@ -249,7 +265,7 @@ class _SnapViewState extends State<_SnapView> {
                     media.title.isEmpty ? 'description'.tr() : media.title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: AppTypography.section.copyWith(color: AppColors.textHi),
+                    style: AppTypography.section.copyWith(color: AppColors.textHiOf(context)),
                   ),
                 ),
                 BaseerPill(label: media.kind.name, color: AppColors.emerald, icon: Icons.check),
@@ -260,16 +276,16 @@ class _SnapViewState extends State<_SnapView> {
               width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: AppColors.bg,
+                color: AppColors.bgOf(context),
                 borderRadius: AppSpacing.cardRadius,
                 border: Border.all(color: AppColors.border),
               ),
               child: Semantics(
-                label: media.description,
+                container: true,
                 child: SelectableText(
                   media.description,
                   style: AppTypography.body.copyWith(
-                    color: AppColors.textHi,
+                    color: AppColors.textHiOf(context),
                     fontSize: 17,
                     height: 1.8,
                   ),
@@ -306,7 +322,7 @@ class _SnapViewState extends State<_SnapView> {
                     },
                   ),
                 ),
-                if (media.hasNarration) ...[
+                if (AppConfig.demo && media.hasNarration) ...[
                   const SizedBox(width: 12),
                   Expanded(
                     child: BaseerPrimaryButton(
@@ -379,6 +395,13 @@ class _SnapViewState extends State<_SnapView> {
                 ),
               ],
             ),
+            if (context.read<SnapCubit>().state.answer.isNotEmpty) ...[
+              const SizedBox(height:AppSpacing.md),
+              Semantics(liveRegion:true,child:SelectableText(context.read<SnapCubit>().state.answer,
+                style:AppTypography.body.copyWith(color:AppColors.textHiOf(context)))),
+              TextButton.icon(icon:const Icon(Icons.volume_up_outlined),label:Text('read_aloud'.tr()),
+                onPressed:()=>getIt<TtsService>().speak(context.read<SnapCubit>().state.answer,localeCode:'ar')),
+            ],
             if (_isAnswering) ...[
               const SizedBox(height: AppSpacing.sm),
               Row(

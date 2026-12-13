@@ -28,6 +28,9 @@ class VoiceUiService {
   static const String locale = 'ar';
 
   bool enabled = true;
+  // Silence only redundant UI prompts, never reading, explicit replies or alerts.
+  bool screenReader = false;
+  String get lastOutput => _tts.lastOutput;
 
   int _spoken = 0;
   int _generation = 0;
@@ -42,7 +45,11 @@ class VoiceUiService {
   ///
   /// [force] bypasses the enable flag — used for confirmations of the flag itself
   /// ("تم إيقاف النطق التلقائي"), which would otherwise be inaudible.
-  Future<void> announce(String text, {bool interrupt = true, bool force = false}) async {
+  Future<void> announce(
+    String text, {
+    bool interrupt = true,
+    bool force = false,
+  }) async {
     final message = text.trim();
     if (message.isEmpty) return;
     if (!enabled && !force) return;
@@ -59,7 +66,7 @@ class VoiceUiService {
     if (generation != _generation) return;
     _spoken++;
     _lastSpoken = message;
-    AppLogger.instance.log('voiceui', 'announce: $message');
+    AppLogger.instance.log('voiceui', 'announce: ${message.length} chars');
     try {
       await _tts.speak(message, localeCode: locale);
     } on Object catch (e) {
@@ -79,6 +86,7 @@ class VoiceUiService {
     bool enabled = true,
     String? value,
   }) {
+    if (screenReader) return Future<void>.value();
     final parts = <String>[name.trim()];
     if (role != null && role.trim().isNotEmpty) parts.add(role.trim());
     if (toggled != null) parts.add(toggled ? 'مفعّل' : 'غير مفعّل');
@@ -94,6 +102,7 @@ class VoiceUiService {
     String? summary,
     List<String> options = const [],
   }) {
+    if (screenReader) return Future<void>.value();
     final parts = <String>[name.trim()];
     if (summary != null && summary.trim().isNotEmpty) parts.add(summary.trim());
     if (options.isNotEmpty) {
@@ -108,9 +117,11 @@ class VoiceUiService {
   /// The actions that became available after something happened (upload finished,
   /// document opened) — the user must not have to explore to find them.
   Future<void> announceOptions(List<String> options, {String? heading}) async {
-    if (options.isEmpty) return;
-    final prefix = heading == null || heading.trim().isEmpty ? '' : '${heading.trim()} ';
-    await announce('$prefixالخيارات المتاحة: ${options.join(listSeparator)}');
+    if (screenReader || options.isEmpty) return;
+    final prefix = heading == null || heading.trim().isEmpty
+        ? ''
+        : '${heading.trim()} ';
+    await announce('${prefix}الخيارات المتاحة: ${options.join(listSeparator)}');
   }
 
   /// Interrupt everything being said (used by the global "توقف" command).

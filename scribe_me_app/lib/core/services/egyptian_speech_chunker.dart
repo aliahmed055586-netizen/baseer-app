@@ -60,7 +60,8 @@ class EgyptianSpeechChunker {
     for (final sentence in sentences) {
       for (final piece in _fit(sentence, maxLength)) {
         // Merge a tiny tail into the previous chunk instead of queueing "نعم.".
-        if (chunks.isNotEmpty && piece.length < minChunkLength) {
+        if (chunks.isNotEmpty && piece.length < minChunkLength &&
+            chunks.last.length + 1 + piece.length <= maxLength) {
           chunks[chunks.length - 1] = '${chunks.last} $piece'.trim();
         } else {
           chunks.add(piece);

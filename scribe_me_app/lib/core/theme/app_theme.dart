@@ -91,6 +91,9 @@ class AppColors {
 
   /// The accent ramp: azure at the light end, royal blue at the deep end. One
   /// hue family so the whole app reads as a single material.
+  // Dark labels stay legible across the full button, not just its light edge.
+  static const actionGradient = LinearGradient(colors:[Color(0xFF75E3FA),Color(0xFF60AFFF)]);
+  static Color linkOf(BuildContext context) => _isLight(context) ? royal : cyan;
   static const LinearGradient brandGradient = LinearGradient(
     colors: [cyan, blue],
     begin: Alignment.topLeft,
@@ -262,12 +265,13 @@ class AppTheme {
     final border = isDark ? AppColors.border : AppColors.borderLight;
     final textHi = isDark ? AppColors.textHi : AppColors.textHiLight;
     final textMid = isDark ? AppColors.textMid : AppColors.textMidLight;
+    final inkAccent = isDark ? AppColors.cyan : AppColors.royal;
     final textLow = isDark ? AppColors.textLow : AppColors.textLowLight;
 
     final scheme = ColorScheme(
       brightness: brightness,
-      primary: AppColors.cyan,
-      onPrimary: const Color(0xFF04121F),
+      primary: inkAccent,
+      onPrimary: isDark ? const Color(0xFF04121F) : Colors.white,
       primaryContainer: AppColors.blue,
       onPrimaryContainer: Colors.white,
       secondary: AppColors.emerald,
@@ -365,7 +369,7 @@ class AppTheme {
         behavior: SnackBarBehavior.floating,
         backgroundColor: surfaceHigh,
         contentTextStyle: AppTypography.body.copyWith(color: textHi),
-        actionTextColor: AppColors.cyan,
+        actionTextColor: inkAccent,
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
@@ -378,20 +382,21 @@ class AppTheme {
         contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
         hintStyle: AppTypography.body.copyWith(color: textLow),
         labelStyle: AppTypography.label.copyWith(color: textMid),
-        floatingLabelStyle: AppTypography.label.copyWith(color: AppColors.cyan),
+        floatingLabelStyle: AppTypography.label.copyWith(color: inkAccent),
         prefixIconColor: textLow,
         suffixIconColor: textMid,
         border: _inputBorder(border),
-        enabledBorder: _inputBorder(border),
+        enabledBorder: _inputBorder(textLow),
         // The focus ring is how a low-vision user knows where typing goes.
-        focusedBorder: _inputBorder(AppColors.cyan, width: 2),
+        focusedBorder: _inputBorder(inkAccent, width: 2.5),
         errorBorder: _inputBorder(AppColors.coral),
         focusedErrorBorder: _inputBorder(AppColors.coral, width: 2),
-        errorStyle: AppTypography.bodySmall.copyWith(color: AppColors.coral),
+        errorMaxLines: 4,
+        errorStyle: AppTypography.bodySmall.copyWith(color: isDark ? const Color(0xFFFF968F) : const Color(0xFFAD1D24)),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: ButtonStyle(
-          minimumSize: const WidgetStatePropertyAll(Size.fromHeight(AppSpacing.touch)),
+          minimumSize: const WidgetStatePropertyAll(Size(56,AppSpacing.touch)),
           backgroundColor: const WidgetStatePropertyAll(AppColors.cyan),
           foregroundColor: const WidgetStatePropertyAll(Color(0xFF04121F)),
           overlayColor: WidgetStatePropertyAll(Colors.black.withValues(alpha: 0.08)),
@@ -406,7 +411,7 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: ButtonStyle(
-          minimumSize: const WidgetStatePropertyAll(Size.fromHeight(AppSpacing.touch)),
+          minimumSize: const WidgetStatePropertyAll(Size(56,AppSpacing.touch)),
           foregroundColor: WidgetStatePropertyAll(textHi),
           side: WidgetStatePropertyAll(BorderSide(color: border, width: 1.4)),
           textStyle: WidgetStatePropertyAll(AppTypography.button),
@@ -421,7 +426,7 @@ class AppTheme {
       textButtonTheme: TextButtonThemeData(
         style: ButtonStyle(
           minimumSize: const WidgetStatePropertyAll(Size(56, AppSpacing.touch)),
-          foregroundColor: const WidgetStatePropertyAll(AppColors.cyan),
+          foregroundColor: WidgetStatePropertyAll(inkAccent),
           textStyle: WidgetStatePropertyAll(AppTypography.label),
           shape: WidgetStatePropertyAll(
             RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppSpacing.radiusSm)),
@@ -437,7 +442,7 @@ class AppTheme {
       ),
       listTileTheme: ListTileThemeData(
         minVerticalPadding: 14,
-        iconColor: AppColors.cyan,
+        iconColor: inkAccent,
         textColor: textHi,
         titleTextStyle: AppTypography.label.copyWith(color: textHi),
         subtitleTextStyle: AppTypography.bodySmall.copyWith(color: textLow),
@@ -453,9 +458,9 @@ class AppTheme {
       ),
       dividerTheme: DividerThemeData(color: border, thickness: 1, space: 24),
       progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: AppColors.cyan,
-        linearTrackColor: AppColors.surfaceHigh,
-        circularTrackColor: AppColors.surfaceHigh,
+        color: inkAccent,
+        linearTrackColor: surfaceHigh,
+        circularTrackColor: surfaceHigh,
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
@@ -464,18 +469,18 @@ class AppTheme {
         trackColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected) ? AppColors.emerald : surfaceHigh,
         ),
-        trackOutlineColor: WidgetStatePropertyAll(border),
+        trackOutlineColor: WidgetStatePropertyAll(textLow),
       ),
       checkboxTheme: CheckboxThemeData(
         fillColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected) ? AppColors.emerald : Colors.transparent,
         ),
-        side: BorderSide(color: border, width: 1.6),
+        side: BorderSide(color: textLow, width: 1.6),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       ),
       radioTheme: RadioThemeData(
         fillColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected) ? AppColors.cyan : textLow,
+          (states) => states.contains(WidgetState.selected) ? inkAccent : textLow,
         ),
       ),
       sliderTheme: base.sliderTheme.copyWith(
@@ -494,13 +499,13 @@ class AppTheme {
         labelTextStyle: WidgetStateProperty.resolveWith(
           (states) => AppTypography.label.copyWith(
             fontSize: 13.5,
-            color: states.contains(WidgetState.selected) ? AppColors.ice : textLow,
+            color: states.contains(WidgetState.selected) ? inkAccent : textLow,
           ),
         ),
         iconTheme: WidgetStateProperty.resolveWith(
           (states) => IconThemeData(
             size: 27,
-            color: states.contains(WidgetState.selected) ? AppColors.cyan : textLow,
+            color: states.contains(WidgetState.selected) ? inkAccent : textLow,
           ),
         ),
       ),

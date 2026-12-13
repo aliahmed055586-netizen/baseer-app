@@ -2,6 +2,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import 'core/config/app_config.dart';
 import 'core/cubit/dev_mode_cubit.dart';
 import 'core/cubit/ui_cubits.dart';
 import 'core/di/injector.dart';
@@ -39,9 +40,13 @@ class BaseerApp extends StatelessWidget {
         BlocProvider<SessionCubit>.value(value: getIt<SessionCubit>()),
         BlocProvider<DevModeCubit>.value(value: getIt<DevModeCubit>()),
         BlocProvider<ThemeCubit>.value(value: getIt<ThemeCubit>()),
-        BlocProvider<LocalizationCubit>.value(value: getIt<LocalizationCubit>()),
+        BlocProvider<LocalizationCubit>.value(
+          value: getIt<LocalizationCubit>(),
+        ),
         BlocProvider<HapticCubit>.value(value: getIt<HapticCubit>()),
-        BlocProvider<SoundProcessingCubit>.value(value: getIt<SoundProcessingCubit>()),
+        BlocProvider<SoundProcessingCubit>.value(
+          value: getIt<SoundProcessingCubit>(),
+        ),
         BlocProvider<ScanCubit>(
           create: (_) => ScanCubit(
             getIt<DocumentRepository>(),
@@ -54,6 +59,7 @@ class BaseerApp extends StatelessWidget {
       child: BlocBuilder<ThemeCubit, ThemeState>(
         builder: (context, themeState) => MaterialApp(
           title: 'Baseer',
+          navigatorKey: _navigator,
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
@@ -74,15 +80,42 @@ class BaseerApp extends StatelessWidget {
               ),
             ),
           ],
-          builder: (context, child) => MediaQuery.withClampedTextScaling(
-            minScaleFactor: 0.9,
-            maxScaleFactor: 1.6,
-            child: child ?? const SizedBox.shrink(),
-          ),
+          builder: (context, child) {
+            getIt<VoiceUiService>().screenReader =
+                MediaQuery.accessibleNavigationOf(context);
+            return BlocListener<SessionCubit, SessionState>(
+              listenWhen: (old, next) => old.status != next.status,
+              listener: (context, session) {
+                if (session.isExpired ||
+                    session.status == SessionStatus.unauthenticated) {
+                  context.read<ScanCubit>().clearSession();
+                }
+                if (session.isExpired) {
+                  _navigator.currentState?.pushNamedAndRemoveUntil(
+                    SessionRecoveryScreen.route,
+                    (_) => false,
+                  );
+                }
+              },
+              child: MediaQuery.withClampedTextScaling(
+                minScaleFactor: 0.9,
+                maxScaleFactor: 2.0,
+                child: AppConfig.demo
+                    ? Banner(
+                        message: 'DEMO',
+                        location: BannerLocation.topEnd,
+                        child: child ?? const SizedBox.shrink(),
+                      )
+                    : child ?? const SizedBox.shrink(),
+              ),
+            );
+          },
         ),
       ),
     );
   }
+
+  static final _navigator = GlobalKey<NavigatorState>();
 
   static final Map<String, WidgetBuilder> _routes = {
     '/boot': (_) => const _BootGate(),
@@ -123,9 +156,14 @@ class _BootGateState extends State<_BootGate> {
 
   Future<void> _decide() async {
     final session = context.read<SessionCubit>();
+    if (AppConfig.standalone) {
+      Navigator.of(context).pushReplacementNamed(NavBarScreen.route);
+      return;
+    }
     await session.bootstrap();
     if (!mounted) return;
 
+    if (session.state.isExpired) return;
     if (session.state.isAuthenticated) {
       Navigator.of(context).pushReplacementNamed(NavBarScreen.route);
       return;
@@ -136,8 +174,8 @@ class _BootGateState extends State<_BootGate> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        // The launch experience: emblem, wordmark, and an announced status, instead
-        // of a bare spinner on a blank page.
-        body: BaseerSplash(label: 'restoring_session'.tr()),
-      );
+    // The launch experience: emblem, wordmark, and an announced status, instead
+    // of a bare spinner on a blank page.
+    body: BaseerSplash(label: 'restoring_session'.tr()),
+  );
 }
