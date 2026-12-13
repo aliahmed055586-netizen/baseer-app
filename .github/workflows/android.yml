@@ -95,7 +95,14 @@ jobs:
     steps:
       - name: Check deployed gateway health and anonymous access
         run: |
-          root=https://baseer-api-ali-2986.vercel.app/api
-          curl --max-time 20 -fsS "$root/health" | jq -e '.service == "baseer-api" and .version == 2'
-          code=$(curl --max-time 20 -sS -o /dev/null -w '%{http_code}' "$root/status")
-          test "$code" = 401
+          node <<'JS'
+          const base = 'https://baseer-api-ali-2986.vercel.app/api/';
+          (async () => {
+            const request = path => fetch(base + path, {signal: AbortSignal.timeout(20000), redirect: 'manual'});
+            const health = await request('health');
+            const status = await request('status');
+            const data = await health.json().catch(() => ({}));
+            console.log(`::notice::Health ${health.status}; version ${Number(data?.version)}; anonymous status ${status.status}`);
+            if (!health.ok || data?.service !== 'baseer-api' || data.version !== 2 || status.status !== 401) process.exitCode = 1;
+          })().catch(e => {console.log(`::error::Gateway connection: ${e.cause?.code || e.name}`); process.exitCode = 1;});
+          JS

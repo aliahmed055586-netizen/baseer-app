@@ -21,3 +21,7 @@
 # Plugin classes referenced only from generated registrants
 -keep class * extends io.flutter.plugin.common.MethodChannel$MethodCallHandler { *; }
 -keep class * implements io.flutter.plugin.common.EventChannel$StreamHandler { *; }
+
+# PDFBox is used for text extraction only. Android PdfRenderer handles images;
+# the optional JPEG 2000 codec in PDFBox's JPX filter is not bundled.
+-dontwarn com.gemalto.jp2.JP2Decoder
