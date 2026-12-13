@@ -14,26 +14,44 @@ jobs:
       run:
         working-directory: scribe_me_app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Compile Android
+        run: |
+          set -o pipefail
+          flutter build apk --release 2>&1 | tee /tmp/compile.log || {
+            tail -120 /tmp/compile.log | python3 ../.github/report.py
+            exit 1
+          }
       - id: analyze
         continue-on-error: true
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        run: |
+          set -o pipefail
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analysis.log || {
+            grep -iE 'error|^  •' /tmp/analysis.log | head -80 | python3 ../.github/report.py
+            exit 1
+          }
       - id: tests
         continue-on-error: true
-        run: flutter test --reporter expanded
+        run: |
+          set -o pipefail
+          flutter test --reporter expanded 2>&1 | tee /tmp/tests.log || {
+            grep -E -A 10 '\[E\]|Expected:|EXCEPTION|Error:' /tmp/tests.log | head -180 | python3 ../.github/report.py
+            exit 1
+          }
+          echo "::notice::$(tail -1 /tmp/tests.log)"
         timeout-minutes: 10
-      - run: flutter build apk --release
       - name: Verify Android package
         run: |
           cp build/app/outputs/flutter-apk/app-release.apk Baseer.apk
@@ -41,6 +59,7 @@ jobs:
           "$tools" verify --verbose Baseer.apk
           unzip -tq Baseer.apk
           sha256sum Baseer.apk > Baseer.sha256
+          echo "::notice::$(cat Baseer.sha256) $(stat -c %s Baseer.apk) bytes"
       - uses: actions/upload-artifact@v4
         with:
           name: Baseer-Android
