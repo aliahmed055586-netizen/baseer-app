@@ -457,7 +457,7 @@ class AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppSpacing.radiusSm)),
       ),
       dividerTheme: DividerThemeData(color: border, thickness: 1, space: 24),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
+      progressIndicatorTheme: ProgressIndicatorThemeData(
         color: inkAccent,
         linearTrackColor: surfaceHigh,
         circularTrackColor: surfaceHigh,

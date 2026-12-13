@@ -8,7 +8,6 @@ permissions:
   contents: read
 jobs:
   apk:
-    if: github.event.head_commit.message != 'Run Flutter diagnostics separately'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -82,7 +81,7 @@ jobs:
         run: |
           set -o pipefail
           flutter test --reporter expanded 2>&1 | tee /tmp/tests.log || {
-            grep -E -A 10 '\[E\]|Expected:|EXCEPTION|Error:' /tmp/tests.log | head -180 | python3 ../.github/report.py
+            grep -E -A 10 '\[E\]|Expected:|EXCEPTION|: Error:' /tmp/tests.log | head -180 | python3 ../.github/report.py
             exit 1
           }
           echo "::notice::$(tail -1 /tmp/tests.log)"
