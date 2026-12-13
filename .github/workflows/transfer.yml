@@ -1,0 +1,27 @@
+name: Stage verified Baseer archive for Drive
+on:
+  push:
+    branches: [arena/c7d0beca-baseer-app]
+    paths: ['.github/workflows/transfer.yml']
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Stage only the checksum-pinned release without committing binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16691393524/zip" > Baseer.zip
+          echo '7c68934cacb1dff0343c8df1a63ada886d3239c0e80d2cea68ae79fd579b9b71  Baseer.zip' | sha256sum -c -
+          split -b 16M Baseer.zip part-
+          for f in part-*; do
+            python3 -c 'import base64,json,sys;json.dump(dict(encoding="base64",content=base64.b64encode(open(sys.argv[1],"rb").read()).decode()),sys.stdout)' "$f" > data.json
+            hash=$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/blobs" --input data.json --jq .sha)
+            test "$hash" = "$(git hash-object "$f")"
+            echo "::notice::$f $hash"
+          done
