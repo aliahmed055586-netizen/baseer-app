@@ -190,6 +190,12 @@ class GlobalVoiceController {
       final output = VoiceIntentParser.normalize(_voice.lastOutput);
       if (' $output '.contains(' $normalized ') && !(urgent && normalized.split(' ').length == 1)) return;
     }
+    if (isFinal && urgent && executor?.onWalkingMode != null &&
+        _walkingCommand(text) == false) {
+      _cutPartial = false;
+      unawaited(handleTranscript(text));
+      return;
+    }
     if (urgent || (addressed && guarded)) {
       final duplicate = _cutPartial && _lastCut != null &&
           now.difference(_lastCut!).inMilliseconds < 1800;
@@ -261,6 +267,15 @@ class GlobalVoiceController {
     }
   }
 
+  static bool? _walkingCommand(String transcript) {
+    final command = VoiceIntentParser.withoutWake(transcript);
+    if (RegExp(r'^(?:شغل|افتح|فعل|ابدا) وضع المشي$').hasMatch(command) ||
+        command == 'start walking mode') return true;
+    if (RegExp(r'^(?:اقفل|الغ|اطفي|وقف|اوقف) وضع المشي$').hasMatch(command) ||
+        command == 'stop walking mode') return false;
+    return null;
+  }
+
   /// Routes one recognised phrase. Public so the whole command surface is
   /// testable without a microphone.
   ///
@@ -273,10 +288,8 @@ class GlobalVoiceController {
     _lastTranscript = transcript;
 
     // Only match whole commands, never a question about walking or a negation.
-    final walk = RegExp(r'^(شغل|افتح|فعل|ابدا|اقفل|الغ|اطفي|start|stop) (?:وضع المشي|walking mode)$')
-        .firstMatch(VoiceIntentParser.withoutWake(transcript));
-    if (walk != null && executor?.onWalkingMode != null) {
-      final enabled = !const {'اقفل', 'الغ', 'اطفي', 'stop'}.contains(walk[1]);
+    final enabled = _walkingCommand(transcript);
+    if (enabled != null && executor?.onWalkingMode != null) {
       await executor!.execute(VoiceAction(type: VoiceActionType.toggleWalkingMode, enabled: enabled));
       return;
     }

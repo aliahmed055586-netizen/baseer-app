@@ -836,7 +836,9 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       }
       if (next) {
         unawaited(_chime.init());
-        unawaited(_vibration.confirmWalkingMode());
+        await _vibration.confirmWalkingMode().timeout(
+          const Duration(milliseconds: 200), onTimeout: () {});
+        if (!state.walkingMode || isClosed || _closing || !_tabVisible()) return;
       }
       _say(_spoken(next ? 'walking_on' : 'walking_off', _voiceLocale), priority: true);
     } finally {

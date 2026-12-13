@@ -111,7 +111,10 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
       if (!prefs.liveAssistOnboardingShown && mounted) {
         await prefs.markLiveAssistOnboarding();
         getIt<AnalyticsService>().track(AnalyticsService.liveAssistOnboardingShown);
-        if (mounted && TickerMode.of(context) && context.read<LiveAssistCubit>().state.stage == LiveStage.idle) _showOnboarding();
+        if (mounted && TickerMode.of(context) &&
+            context.read<LiveAssistCubit>().state.stage == LiveStage.idle) {
+          _showOnboarding();
+        }
       }
     });
   }

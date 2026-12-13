@@ -301,10 +301,17 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _action(String title, String detail, IconData icon, Color face, VoidCallback tap) {
     final label = title.tr();
     final hint = detail.tr();
+    void activate() {
+      if (title == 'walking_mode') {
+        tap(); // The live session makes its own confirmation.
+      } else {
+        speakControl(label, action: tap);
+      }
+    }
     return Semantics(button:true, container:true, excludeSemantics:true,
-      label:label, hint:hint, onTap:tap,
+      label:label, hint:hint, onTap:activate,
       child: Material(color: face, borderRadius: BorderRadius.circular(26),
-        clipBehavior: Clip.antiAlias, child: InkWell(onTap:tap,
+        clipBehavior: Clip.antiAlias, child: InkWell(onTap:activate,
           child: Padding(padding: const EdgeInsets.all(16), child: Column(
             crossAxisAlignment:CrossAxisAlignment.start,children:[
               Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
@@ -315,7 +322,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height:16),
               Text(label,style:AppTypography.section.copyWith(color:AppColors.bg)),
               Text(hint,style:AppTypography.bodySmall.copyWith(color:AppColors.surfaceHigh)),
-            ]))))));
+            ])))));
   }
 
   Widget _compactTile({
