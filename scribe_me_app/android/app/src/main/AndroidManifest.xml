@@ -61,9 +61,9 @@
 
     <application
         android:name=".ScribeMeApplication"
-        android:label="Baseer"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="${launcherName}"
+        android:icon="${launcherIcon}"
+        android:roundIcon="${roundLauncherIcon}"
         android:requestLegacyExternalStorage="false"
         android:enableOnBackInvokedCallback="true">
 

@@ -3,6 +3,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injector.dart';
 import '../../../../core/services/analytics_service.dart';
 import '../../../../core/storage/secure_storage_service.dart';
@@ -117,7 +118,7 @@ class _LoginViewState extends State<_LoginView> {
                 )),
                 const SizedBox(height: AppSpacing.md),
                 Text(
-                  'welcome_scribeme'.tr(),
+                  AppConfig.plusPreview ? 'بصير بلس  •  1.1.1' : 'welcome_scribeme'.tr(),
                   textAlign: TextAlign.center,
                   style: AppTypography.display.copyWith(
                     color: AppColors.textHiOf(context),

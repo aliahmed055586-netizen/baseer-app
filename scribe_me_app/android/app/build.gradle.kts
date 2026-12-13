@@ -5,6 +5,9 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Test builds can coexist with the original app, even with another signing key.
+val plusPreview = providers.gradleProperty("baseerPlus").orNull == "true"
+
 android {
     namespace = "com.scribe_me.app"
     compileSdk = flutter.compileSdkVersion
@@ -17,6 +20,10 @@ android {
 
     defaultConfig {
         applicationId = "com.scribe_me.app"
+        if (plusPreview) applicationIdSuffix = ".plus"
+        manifestPlaceholders["launcherName"] = if (plusPreview) "بصير بلس" else "Baseer"
+        manifestPlaceholders["launcherIcon"] = if (plusPreview) "@mipmap/baseer_plus" else "@mipmap/ic_launcher"
+        manifestPlaceholders["roundLauncherIcon"] = if (plusPreview) "@mipmap/baseer_plus" else "@mipmap/ic_launcher_round"
         minSdk = 29          // typed foreground services (mic / mediaProjection)
         targetSdk = 36
         versionCode = flutter.versionCode
