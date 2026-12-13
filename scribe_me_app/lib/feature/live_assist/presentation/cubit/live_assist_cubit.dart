@@ -234,7 +234,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       try {
         spoken = await _tts.speakWhileCurrent(text, localeCode: code,
             valid: () => generation == _speechGeneration && (valid?.call() ?? true),
-            localOnly: priority || (valid != null && state.walkingMode));
+            localOnly: priority && (state.walkingMode || update != null));
       } finally {
         if (update != null) _memory.complete(update, spoken);
         if (generation == _speechGeneration) _markSpeaking(false);

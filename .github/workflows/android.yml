@@ -38,17 +38,17 @@ jobs:
           }
       - name: Verify Android package
         run: |
-          cp build/app/outputs/flutter-apk/app-release.apk Baseer-Plus-1.1.1.apk
+          cp build/app/outputs/flutter-apk/app-release.apk Baseer-Voice-1.2.0.apk
           tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$tools" verify --verbose Baseer-Plus-1.1.1.apk
-          unzip -tq Baseer-Plus-1.1.1.apk
-          sha256sum Baseer-Plus-1.1.1.apk > Baseer.sha256
-          echo "::notice::$(cat Baseer.sha256) $(stat -c %s Baseer-Plus-1.1.1.apk) bytes"
+          "$tools" verify --verbose Baseer-Voice-1.2.0.apk
+          unzip -tq Baseer-Voice-1.2.0.apk
+          sha256sum Baseer-Voice-1.2.0.apk > Baseer.sha256
+          echo "::notice::$(cat Baseer.sha256) $(stat -c %s Baseer-Voice-1.2.0.apk) bytes"
       - uses: actions/upload-artifact@v4
         with:
           name: Baseer-Android
           path: |
-            scribe_me_app/Baseer-Plus-1.1.1.apk
+            scribe_me_app/Baseer-Voice-1.2.0.apk
             scribe_me_app/Baseer.sha256
           if-no-files-found: error
   checks:
@@ -126,9 +126,9 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
-            adb install Baseer-Plus-1.1.1.apk
-            adb shell dumpsys package com.scribe_me.app.plus | grep 'versionName=1.1.1'
-            adb shell am start -W -n com.scribe_me.app.plus/com.scribe_me.app.MainActivity
+            adb install Baseer-Voice-1.2.0.apk
+            adb shell dumpsys package com.scribe_me.app.voice | grep 'versionName=1.2.0'
+            adb shell am start -W -n com.scribe_me.app.voice/com.scribe_me.app.MainActivity
             sleep 12
-            adb shell pidof com.scribe_me.app.plus
-            adb shell dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity).*com.scribe_me.app.plus'
+            adb shell pidof com.scribe_me.app.voice
+            adb shell dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity).*com.scribe_me.app.voice'

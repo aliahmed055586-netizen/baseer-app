@@ -48,7 +48,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!prefs.homeOnboardingShown) {
         await prefs.markHomeOnboarding();
         getIt<AnalyticsService>().track(AnalyticsService.homeOnboardingShown);
-        if (mounted && TickerMode.of(context)) _showHowToUse();
+        if (!AppConfig.accounts && mounted && TickerMode.of(context)) _showHowToUse();
       }
     });
   }

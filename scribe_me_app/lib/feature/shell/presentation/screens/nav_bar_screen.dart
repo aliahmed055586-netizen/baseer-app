@@ -1,4 +1,8 @@
 import '../../../../core/services/speech_service.dart';
+import '../../../../core/services/azure_tts_player.dart';
+import '../../../../core/services/baseer_prompts.dart';
+import '../../../../core/services/permission_service.dart';
+import '../../../profile/presentation/widgets/egyptian_voice_settings_card.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -65,6 +69,54 @@ class _NavBarScreenState extends State<NavBarScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) => _initVoiceNavigation());
   }
 
+  // A tab switch made under a pushed Settings page or help sheet is invisible.
+  // Only unwind as far as this signed-in shell, never through the auth gate.
+  bool _showShell() {
+    if (!mounted || _background) return false;
+    final shell = ModalRoute.of(context);
+    if (shell == null || !shell.isActive) return false;
+    if (!shell.isCurrent) {
+      Navigator.of(context).popUntil((route) => route == shell || route.isFirst);
+    }
+    return shell.isCurrent;
+  }
+
+  Future<void> _back() async {
+    if (!mounted || _background) return;
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      await Navigator.of(context).maybePop();
+    } else if (_index != 0) {
+      await _navigateToScreen('home');
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final tab = ScreenAnnouncements.forTab(_index);
+    await getIt<VoiceUiService>().announceScreen(tab.name, summary: tab.summary, options: tab.options);
+  }
+
+  Future<void> _chooseSpeech() async {
+    final prefs = getIt<PrefsService>();
+    if (!AppConfig.accounts || prefs.speechChosen || !mounted) return;
+    final voice = getIt<VoiceUiService>();
+    if (!voice.screenReader) unawaited(voice.announce(BaseerPrompt.choice.text));
+    final cloud = await showDialog<bool>(context: context, barrierDismissible: false, builder: (dialog) => PopScope(canPop: false, child: AlertDialog(
+      scrollable: true,
+      title: const Text('اختار صوت القراءة والوصف'),
+      content: const Text('صوت التنقّل مسجّل على الجهاز. الصوت المصري للردود المتغيّرة مختلف، وبيبعت النص المنطوق بما فيه محتوى الملفات لخدمة الصوت عبر الإنترنت، وبيستهلك من باقتك. تنبيهات الخطر الفورية بتستخدم صوت الجهاز من غير انتظار الشبكة. تقدر تغيّر اختيارك من إعدادات الصوت.'),
+      actions: [
+        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('أوافق، استخدم الصوت المصري')),
+        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('استخدم صوت الجهاز')),
+      ],
+    )));
+    if (!mounted) return;
+    if (cloud != null) {
+      getIt<AzureTtsPlayer>().enabled = cloud;
+      await prefs.setCloudSpeech(cloud);
+    }
+    if (mounted && !_background && _index == 0) {
+      unawaited(voice.announceScreen('الرئيسية'));
+    }
+  }
+
   /// Wires app-wide voice navigation: the controller asks this shell to switch
   /// tabs, the shell feeds it the live app state, and the AI action executor runs
   /// whatever the model decided the user wanted.
@@ -72,7 +124,7 @@ class _NavBarScreenState extends State<NavBarScreen>
     if (!mounted) return;
     final controller = getIt<GlobalVoiceController>();
     controller.onNavigateTab = (index) {
-      if (!mounted) return;
+      if (!_showShell()) return;
       setState(() => _index = index);
       unawaited(controller.setScreen(index));
     };
@@ -87,6 +139,27 @@ class _NavBarScreenState extends State<NavBarScreen>
     // Live Assist decides what it can actually do with it (explain the running
     // camera, or say the camera is not on) instead of the shell guessing.
     final liveBridge = getIt<LiveAssistBridge>();
+    controller.onBack = _back;
+    controller.onCamera = (start) async {
+      if (!mounted || _background) return;
+      if (start) {
+        await _navigateToScreen('live');
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      if (!mounted || _background || (start && (_index != 2 || ModalRoute.of(context)?.isCurrent != true))) return;
+      await liveBridge.camera?.call(start);
+    };
+    controller.onCapturePage = () async {
+      if (!_showShell()) return;
+      await _navigateToScreen('home');
+      if (mounted && !_background) await context.read<ScanCubit>().captureDocumentPage(fromCamera: true);
+    };
+    controller.onVoiceSettings = () async {
+      if (!_showShell()) return;
+      await showModalBottomSheet<void>(context: context, isScrollControlled: true,
+        useSafeArea: true, showDragHandle: true,
+        builder: (_) => const SingleChildScrollView(child: EgyptianVoiceSettingsCard()));
+    };
     controller.onLiveVoice = (transcript) async {
       final handler = liveBridge.onSpokenText;
       if (handler == null) {
@@ -104,7 +177,17 @@ class _NavBarScreenState extends State<NavBarScreen>
     controller.onLiveStop = () async => liveBridge.onStopSpoken?.call();
     await controller.setScreen(_index);
     if (!mounted) return;
+    await _chooseSpeech();
+    if (!mounted || _background) return;
     await controller.start();
+    if (mounted && controller.enabled && !controller.started && !_background) _micHelp();
+  }
+
+  void _micHelp() {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: const Text('الميكروفون مش شغّال. راجع إذن الميكروفون وخدمة التعرّف على الكلام، وبعدين اضغط زر الميكروفون.'),
+      action: SnackBarAction(label: 'إعدادات الجهاز', onPressed: () => getIt<PermissionService>().openSettings()),
+    ));
   }
 
   /// The live state sent with every AI request, so the model can resolve "ده" and
@@ -210,6 +293,7 @@ class _NavBarScreenState extends State<NavBarScreen>
 
   /// Switches to a tab by name, or pushes the route for screens that are not tabs.
   Future<void> _navigateToScreen(String screen) async {
+    if (!_showShell()) return;
     final tab = AiVoiceActionExecutor.screenTabs[screen];
     if (tab != null) {
       if (!mounted) return;
@@ -228,7 +312,7 @@ class _NavBarScreenState extends State<NavBarScreen>
       AppLogger.instance.log('voice', 'no route for screen "$screen"');
       return;
     }
-    await Navigator.of(context).pushNamed(route);
+    Navigator.of(context).pushNamed(route);
   }
 
   /// Hands-free document actions, spoken by the cubit itself where it has more
@@ -243,10 +327,12 @@ class _NavBarScreenState extends State<NavBarScreen>
       return scan.prepareBook();
     switch (command.type) {
       case VoiceCommandType.pickDocument:
-        await scan.announcePick(image: false);
+        await _navigateToScreen('home');
+        if (!mounted || _background) return;
         await scan.pickAndUpload(ScannedFileType.pdf);
       case VoiceCommandType.pickImage:
-        await scan.announcePick(image: true);
+        await _navigateToScreen('home');
+        if (!mounted || _background) return;
         await scan.captureDocumentPage(fromCamera: false);
       case VoiceCommandType.resume:
       case VoiceCommandType.read:
@@ -275,6 +361,7 @@ class _NavBarScreenState extends State<NavBarScreen>
     _switchingMic = true;
     try {
       await controller.toggle();
+      if (mounted && controller.enabled && !controller.started) _micHelp();
       await getIt<PrefsService>().setGlobalVoice(controller.enabled);
     } finally {
       _switchingMic = false;
@@ -337,6 +424,10 @@ class _NavBarScreenState extends State<NavBarScreen>
       ..contextProvider = null
       ..onNavigateTab = null
       ..onLiveVoice = null
+      ..onBack = null
+      ..onCamera = null
+      ..onCapturePage = null
+      ..onVoiceSettings = null
       ..onLiveStop = null
       ..onDocumentStop = null
       ..onDocumentCommand = null
@@ -365,7 +456,7 @@ class _NavBarScreenState extends State<NavBarScreen>
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                AppConfig.plusPreview && _index == 0 ? 'بصير بلس  •  1.1.1' : tabTitle,
+                AppConfig.plusPreview && _index == 0 ? 'بصير صوت  •  1.2.0' : tabTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppTypography.section.copyWith(
@@ -376,6 +467,9 @@ class _NavBarScreenState extends State<NavBarScreen>
           ],
         ),
         actions: [
+          IconButton(tooltip: 'اسمع الأوامر الصوتية',
+            icon: const Icon(Icons.record_voice_over_rounded),
+            onPressed: () => getIt<VoiceUiService>().announce(BaseerPrompt.help.text, force: true)),
           ValueListenableBuilder<bool>(
             valueListenable: getIt<SpeechService>().listeningState,
             builder: (context, active, _) => Semantics(

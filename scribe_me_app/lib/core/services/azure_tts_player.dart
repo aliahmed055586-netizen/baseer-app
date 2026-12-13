@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import '../config/app_config.dart';
 import 'egyptian_speech_config.dart';
 import 'private_gateway.dart';
+import 'baseer_prompts.dart';
 
 /// Play only through TtsService: it owns interruption, echo protection and
 /// local fallback. The proxy chooses Hamsa (WAV) or Azure (MP3).
@@ -19,6 +20,7 @@ class AzureTtsPlayer {
     String? baseUrl,
     this.config = const EgyptianSpeechConfig(),
     this.enabled = false,
+    this.allowDeviceFallback = false,
   }) : _dio = dio ?? Dio(),
        _base = (baseUrl ?? (AppConfig.accounts ? '' : const String.fromEnvironment('TTS_PROXY_URL')))
            .trim()
@@ -28,12 +30,35 @@ class AzureTtsPlayer {
   final String _base;
   EgyptianSpeechConfig config;
   bool enabled;
+  bool allowDeviceFallback;
+  String? lastFailure;
+  AudioPlayer? _promptPlayer;
+
+  Future<bool> playPrompt(BaseerPrompt prompt, bool Function() current) async {
+    if (!current()) return false;
+    final player = _promptPlayer ??= AudioPlayer();
+    try {
+      await player.setAsset(prompt.path).timeout(const Duration(seconds: 3));
+      if (!current()) return false;
+      await player.play().timeout(const Duration(seconds: 40));
+      if (!current() || player.processingState != ProcessingState.completed) return false;
+      await player.pause();
+      return current();
+    } on Object {
+      if (current()) await player.stop();
+      return false;
+    }
+  }
+
   AudioPlayer? _player;
   CancelToken? _request;
   DateTime? _retryAt;
   int _played = 0;
   int get completedChunks => _played;
-  void retryPreview() => _retryAt = null;
+  void retryPreview() {
+    _retryAt = null;
+    lastFailure = null;
+  }
   bool get hasProxy => gateway?.supports('tts') ?? AppConfig.validBackend(_base);
   bool get available =>
       enabled && hasProxy && (_retryAt?.isAfter(DateTime.now()) != true);
@@ -44,7 +69,7 @@ class AzureTtsPlayer {
 
   Future<(List<int>, bool)?> _fetch(String text, CancelToken token) async {
     final timer = Timer(
-      const Duration(milliseconds: 3200),
+      const Duration(seconds: 10),
       () => token.cancel('speech deadline'),
     );
     try {
@@ -65,13 +90,26 @@ class AzureTtsPlayer {
         ),
       );
       final bytes = response.data;
-      final type = response.headers.value('content-type')?.split(';').first;
+      final type = response.headers.value('content-type')?.split(';').first.trim().toLowerCase();
       if (bytes == null ||
           bytes.length <= 44 ||
           bytes.length > 8000000 ||
           (type != 'audio/wav' && type != 'audio/mpeg'))
         return null;
+      lastFailure = null;
       return (bytes, type == 'audio/wav');
+    } on DioException catch (e) {
+      if (identical(_request, token) && (!token.isCancelled || token.cancelError?.error == 'speech deadline')) {
+        lastFailure = switch (e.response?.statusCode) {
+          429 => 'وصلت لحد استخدام الصوت. راجع الباقة أو جرّب بعد شوية.',
+          401 || 403 => 'اتأكد من تسجيل الدخول وجرب تاني.',
+          _ => 'خدمة الصوت ما ردّتش. راجع الاتصال وجرب تاني.',
+        };
+        if (e.response?.statusCode == 429) {
+          _retryAt = DateTime.now().add(const Duration(minutes: 1));
+        }
+      }
+      return null;
     } on Object {
       return null;
     } finally {
@@ -135,9 +173,7 @@ class AzureTtsPlayer {
         }
       }
     } on Object {
-      if (active()) {
-        _retryAt = DateTime.now().add(const Duration(seconds: 20));
-      }
+      if (active()) lastFailure ??= 'تعذّر تشغيل الصوت المصري.';
     } finally {
       if (identical(_request, token)) await stop();
     }
@@ -148,7 +184,10 @@ class AzureTtsPlayer {
     _request?.cancel();
     _request = null;
     try {
-      await _player?.stop();
+      await Future.wait([
+        if (_promptPlayer != null) _promptPlayer!.stop(),
+        if (_player != null) _player!.stop(),
+      ]);
     } on Object {
       /* engine already released */
     }
@@ -156,6 +195,7 @@ class AzureTtsPlayer {
 
   Future<void> dispose() async {
     await stop();
+    await _promptPlayer?.dispose();
     await _player?.dispose();
     _dio.close(force: true);
   }

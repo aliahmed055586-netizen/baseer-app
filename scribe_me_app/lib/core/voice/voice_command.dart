@@ -78,7 +78,7 @@ class AppVoiceParser {
   /// then stop/resume, and anything left is a question.
   static const Map<VoiceCommandType, List<String>> phrases = {
     VoiceCommandType.goHome: [
-      'وديني للرئيسية', 'رجعني للرئيسية', 'روح الرئيسية', 'افتح الهوم', 'الصفحة الرئيسية', 'الرئيسية', 'الهوم', 'home',
+      'ارجع للرئيسية', 'افتح الرئيسية', 'وديني للرئيسية', 'رجعني للرئيسية', 'روح الرئيسية', 'افتح الهوم', 'الصفحة الرئيسية', 'الرئيسية', 'الهوم', 'home',
       'go home', 'main screen',
     ],
     VoiceCommandType.goLive: [
@@ -93,16 +93,16 @@ class AppVoiceParser {
       'افتح الملفات', 'السجل', 'المستندات', 'الملفات', 'سجل الملفات', 'history',
       'file history', 'documents',
     ],
-    VoiceCommandType.goSettings: ['افتح الإعدادات', 'الإعدادات', 'settings', 'افتح الاعدادات'],
-    VoiceCommandType.goProfile: ['افتح حسابي', 'حسابي', 'الملف الشخصي', 'profile'],
+    VoiceCommandType.goSettings: ['وديني للاعدادات', 'افتح الإعدادات', 'الإعدادات', 'settings', 'افتح الاعدادات'],
+    VoiceCommandType.goProfile: ['وديني لحسابي', 'افتح حسابي', 'حسابي', 'الملف الشخصي', 'profile'],
     VoiceCommandType.pickDocument: [
-      'اختار ملف', 'افتحلي ملف', 'ارفع ملف', 'ارفع مستند', 'اختر ملف', 'اختر مستند', 'افتح مستند', 'اختر pdf',
+      'افتح كتاب', 'افتح الكتاب', 'اختار كتاب', 'افتح ملف', 'اختار ملف', 'افتحلي ملف', 'ارفع ملف', 'ارفع مستند', 'اختر ملف', 'اختر مستند', 'افتح مستند', 'اختر pdf',
       'ارفع pdf', 'pick file', 'open document',
     ],
-    VoiceCommandType.pickImage: ['ارفع صورة', 'اختر صورة', 'افتح الصورة', 'صور', 'pick image'],
+    VoiceCommandType.pickImage: ['اختار صورة', 'اختار صوره من المعرض', 'ارفع صورة', 'اختر صورة', 'افتح الصورة', 'صور', 'pick image'],
     VoiceCommandType.read: [
       'اقرأ المستند', 'اقرأ الملف', 'ابدأ القراءة', 'اقرأ النص', 'اقرأ', 'اقرا',
-      'اقريلي', 'اقراهولي', 'اقراهالي', 'اقرالي', 'اقرألي', 'اقرأ لي', 'كمل قراءة', 'اقرا لي',
+      'اقرا لي', 'اقريلي', 'اقراهولي', 'اقراهالي', 'اقرالي', 'اقرألي', 'اقرأ لي', 'كمل قراءة', 'اقرا لي',
       'read the document', 'start reading', 'read it',
     ],
     VoiceCommandType.summarize: [

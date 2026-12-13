@@ -37,9 +37,12 @@ class LiveAssistBridge {
   /// the session is running its own recogniser instead.
   Future<bool> Function()? toggleGlobalListening;
 
+  Future<void> Function(bool start)? camera;
+
   bool get attached => walkingMode != null;
 
   void attach({
+    Future<void> Function(bool start)? camera,
     required Future<void> Function(bool enabled) walkingMode,
     required Future<void> Function(String question) askVision,
     required bool Function() walkingModeActive,
@@ -49,6 +52,7 @@ class LiveAssistBridge {
     bool Function()? tabVisible,
     Future<bool> Function()? toggleGlobalListening,
   }) {
+    this.camera = camera;
     this.walkingMode = walkingMode;
     this.askVision = askVision;
     this.walkingModeActive = walkingModeActive;
@@ -60,6 +64,7 @@ class LiveAssistBridge {
   }
 
   void detach() {
+    camera = null;
     walkingMode = null;
     askVision = null;
     walkingModeActive = null;

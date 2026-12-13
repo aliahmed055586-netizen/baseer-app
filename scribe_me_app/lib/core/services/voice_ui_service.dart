@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'app_logger.dart';
+import 'baseer_prompts.dart';
 import 'tts_service.dart';
 
 /// The app-wide spoken UI layer.
@@ -103,6 +104,8 @@ class VoiceUiService {
     List<String> options = const [],
   }) {
     if (screenReader) return Future<void>.value();
+    final clip = BaseerPrompt.screens[name.trim()];
+    if (clip != null && _tts.hasPrompts) return announce(clip.text);
     final parts = <String>[name.trim()];
     if (summary != null && summary.trim().isNotEmpty) parts.add(summary.trim());
     if (options.isNotEmpty) {

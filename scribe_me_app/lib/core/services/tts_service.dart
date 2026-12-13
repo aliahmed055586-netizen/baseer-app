@@ -6,6 +6,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 
 import 'app_logger.dart';
 import 'azure_tts_player.dart';
+import 'baseer_prompts.dart';
 import 'egyptian_speech_chunker.dart';
 import 'tts_voice_selector.dart';
 
@@ -20,6 +21,8 @@ import 'tts_voice_selector.dart';
 class TtsService {
   TtsService({AzureTtsPlayer? neural}) : _neural = neural;
   final AzureTtsPlayer? _neural;
+  bool get hasPrompts => _neural != null;
+  DateTime? _lastWarning;
   String _lastOutput = '';
   String get lastOutput => _lastOutput;
   Future<bool>? _binding;
@@ -274,15 +277,41 @@ class TtsService {
       if (!current()) return false;
       final neural = _neural;
 
-      final chunks = EgyptianSpeechChunker.split(text);
+      final arabic = _locale(localeCode).startsWith('ar');
+      if (arabic && neural != null) {
+        for (final prompt in BaseerPrompt.values) {
+          if (text != prompt.text) continue;
+          if (await neural.playPrompt(prompt, current)) {
+            _spokenUtterances++;
+            return true;
+          }
+          if (!current()) return false;
+          break;
+        }
+      }
+      final useCloud = arabic && !localOnly && neural != null && neural.enabled;
+      final chunks = EgyptianSpeechChunker.split(text, maxLength: useCloud ? 150 : 280);
       var first = 0;
-      if (!localOnly &&
-          neural != null &&
-          neural.available &&
-          _locale(localeCode).startsWith('ar')) {
-        first = await neural.play(chunks, current);
+      if (useCloud && neural != null) {
+        if (!neural.hasProxy && neural.gateway != null) {
+          await neural.gateway!.reconnect().timeout(const Duration(seconds: 5), onTimeout: () => false);
+          if (!current()) return false;
+        }
+        if (neural.available) first = await neural.play(chunks, current);
         if (id != _stopGeneration) return false;
         _spokenUtterances += first;
+        if (first < chunks.length && !neural.allowDeviceFallback) {
+          // Don't switch timbre halfway through a page. Avoid a loop of
+          // spoken outage messages on the camera's periodic refresh.
+          final now = DateTime.now();
+          if (current() && (_lastWarning == null ||
+              now.difference(_lastWarning!) > const Duration(seconds: 20))) {
+            _lastWarning = now;
+            _lastOutput = BaseerPrompt.unavailable.text;
+            await neural.playPrompt(BaseerPrompt.unavailable, current);
+          }
+          return false;
+        }
       }
       if (first >= chunks.length) return first > 0;
       if (!current()) return false;

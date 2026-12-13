@@ -149,6 +149,9 @@ class PrefsService {
   /// Egyptian neural voice choice (male/female), pace, and prosody.
   ///
   /// Preserve opt-in and previously selected pace; avoid stretching speech by default.
+  bool get speechChosen => _prefs.containsKey('cloud_speech');
+  bool get allowDeviceFallback => _prefs.getBool('device_fallback') ?? false;
+  Future<void> setDeviceFallback(bool value) => _prefs.setBool('device_fallback', value);
   bool get cloudSpeech => _prefs.getBool('cloud_speech') ?? false;
   Future<void> setCloudSpeech(bool value) => _prefs.setBool('cloud_speech', value);
   String get egyptianVoice => _prefs.getString(_kEgyptianVoice) ?? 'male';

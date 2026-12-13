@@ -20,8 +20,8 @@ android {
 
     defaultConfig {
         applicationId = "com.scribe_me.app"
-        if (plusPreview) applicationIdSuffix = ".plus"
-        manifestPlaceholders["launcherName"] = if (plusPreview) "بصير بلس" else "Baseer"
+        if (plusPreview) applicationIdSuffix = ".voice"
+        manifestPlaceholders["launcherName"] = if (plusPreview) "بصير صوت" else "Baseer"
         manifestPlaceholders["launcherIcon"] = if (plusPreview) "@mipmap/baseer_plus" else "@mipmap/ic_launcher"
         manifestPlaceholders["roundLauncherIcon"] = if (plusPreview) "@mipmap/baseer_plus" else "@mipmap/ic_launcher_round"
         minSdk = 29          // typed foreground services (mic / mediaProjection)

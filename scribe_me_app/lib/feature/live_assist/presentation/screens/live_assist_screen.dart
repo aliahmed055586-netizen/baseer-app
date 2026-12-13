@@ -57,6 +57,17 @@ class LiveAssistScreen extends StatelessWidget {
         // even while another tab is on screen — which is what lets an app-wide
         // voice command ("شغّل وضع المشي") reach it from anywhere.
         getIt<LiveAssistBridge>().attach(
+          camera: (start) async {
+            if (start) {
+              if (cubit.state.isLive && cubit.state.narrationPaused) {
+                await cubit.resumeNarration();
+              } else {
+                await cubit.startSession();
+              }
+            } else if (cubit.state.isLive || cubit.state.stage == LiveStage.preparing) {
+              await cubit.endSession();
+            }
+          },
           walkingMode: (enabled) async {
             if (enabled && cubit.state.walkingMode && cubit.state.narrationPaused) {
               await cubit.resumeNarration();

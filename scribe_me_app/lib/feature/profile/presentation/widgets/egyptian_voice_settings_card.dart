@@ -43,7 +43,7 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
           _previewing = false;
           _feedback = _player.completedChunks > before
               ? 'سمعت الصوت المصري السحابي.'
-              : 'التجربة السحابية ما اكتملتش. التطبيق بيحاول يستخدم صوت الجهاز لو الاتصال فشل.';
+              : _player.lastFailure ?? 'التجربة السحابية ما اكتملتش.';
         });
       }
     }
@@ -99,11 +99,9 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
         children: [
           Text('صوت المساعد', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: AppSpacing.xs),
+          const Text('صوت التنقّل مسجّل جوّه التطبيق. صوت القراءة ووصف الصور بيتولّد حسب الكلام.'),
           if (!_player.hasProxy)
-            const Text(
-              'بصير بيستخدم صوت الموبايل. خدمة الصوت المصري السحابية مش متوصلة.',
-            )
-          else
+            const Text('الخدمة مش متصلة. هنحاول نتصل عند التجربة.'),
             AccessibleSwitchTile(
               title: 'الصوت المصري السحابي',
               subtitle:
@@ -111,7 +109,16 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
               value: _player.enabled,
               onChanged: _toggleCloud,
             ),
-          if (_player.hasProxy && _player.enabled) ...[
+          if (_player.enabled) ...[
+            AccessibleSwitchTile(
+              title: 'صوت الجهاز عند تعذر الصوت المصري',
+              subtitle: 'لو مقفول، هننبّهك بدل ما نكمّل القراءة بصوت مختلف. تنبيهات الخطر الفورية مستثناة.',
+              value: _player.allowDeviceFallback,
+              onChanged: (value) async {
+                setState(() => _player.allowDeviceFallback = value);
+                await GetIt.instance<PrefsService>().setDeviceFallback(value);
+              },
+            ),
             FilledButton.icon(
               onPressed: _previewing ? null : _preview,
               icon: const Icon(Icons.graphic_eq_rounded),

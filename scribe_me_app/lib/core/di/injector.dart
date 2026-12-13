@@ -64,6 +64,7 @@ class Injector {
     getIt.registerLazySingleton<AzureTtsPlayer>(() => AzureTtsPlayer(
       gateway: gateway,
       enabled: prefs.cloudSpeech,
+      allowDeviceFallback: prefs.allowDeviceFallback,
       config: EgyptianSpeechConfig(
         voice: EgyptianVoice.fromPref(prefs.egyptianVoice),
         pace: SpeechPace.fromPref(prefs.egyptianPace),

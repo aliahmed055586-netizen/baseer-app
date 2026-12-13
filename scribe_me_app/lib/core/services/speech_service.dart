@@ -88,7 +88,9 @@ class SpeechService {
           // A permanent error means this microphone will not work; anything else
           // ("no match", "speech timeout", "busy") is routine in continuous
           // listening and must not leave the app silently deaf.
-          if (!error.permanent) {
+          // Android may flag end-of-silence as permanent for this session,
+          // not the whole app. Never retry permission or language failures.
+          if (!error.permanent || recoverable(error.errorMsg)) {
             _scheduleRestart('error ${error.errorMsg}');
           } else {
             _keepAlive = false;
@@ -135,9 +137,11 @@ class SpeechService {
     if (_restarts >= maxRestartsPerMinute) {
       AppLogger.instance.log(
         'stt',
-        'restart cap reached ($reason) — continuous listening off',
+        'restart cap reached ($reason) — cooling down',
       );
-      _keepAlive = false;
+      _restart = Timer(const Duration(minutes: 1) - now.difference(_restartWindow!) + restartDelay, () {
+        if (_keepAlive && !_listening) unawaited(listen());
+      });
       return;
     }
     _restarts++;
@@ -180,11 +184,19 @@ class SpeechService {
   }
 
   /// Opens the microphone. Safe to call repeatedly; a no-op while already listening.
+  static bool recoverable(String code) => const {
+    'error_no_match', 'error_speech_timeout', 'error_busy', 'error_recognizer_busy',
+  }.contains(code);
+
   Future<void> listen({Duration? forDuration, Duration? pauseFor}) async {
     final session = _session;
     if (!_initialized) await init();
     if (!_available || _listening || session != _session) return;
     _restart?.cancel();
+    if (!_keepAlive) {
+      _restartWindow = null;
+      _restarts = 0;
+    }
     _pause = pauseFor ?? _pause;
     _keepAlive = true;
     try {

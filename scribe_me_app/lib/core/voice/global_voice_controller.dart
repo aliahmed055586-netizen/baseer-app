@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
     show ValueListenable, ValueNotifier, visibleForTesting;
 
 import '../services/app_logger.dart';
+import '../services/baseer_prompts.dart';
 import 'screen_announcements.dart';
 import '../services/speech_service.dart';
 import '../services/voice_intent.dart';
@@ -57,6 +58,10 @@ class GlobalVoiceController {
   /// Handed to Live Assist: stop talking *and* pause its narration loop, cancelling
   /// any in-flight vision request.
   Future<void> Function()? onLiveStop;
+  Future<void> Function(bool start)? onCamera;
+  Future<void> Function()? onBack;
+  Future<void> Function()? onVoiceSettings;
+  Future<void> Function()? onCapturePage;
 
   /// The AI natural-language router and the executor that runs its decisions.
   /// Left null in tests and on platforms without a recogniser; the deterministic
@@ -287,8 +292,31 @@ class GlobalVoiceController {
     _handled++;
     _lastTranscript = transcript;
 
+    final direct = VoiceIntentParser.withoutWake(transcript)
+        .replaceFirst(RegExp(r'^(?:لو سمحت|من فضلك|ممكن) '), '');
+    if (const {'اقدر اعمل ايه', 'تقدر تعمل ايه', 'الاوامر', 'الاوامر الصوتيه', 'مساعده', 'help'}.contains(direct)) {
+      await _voice.announce(BaseerPrompt.help.text, force: true);
+      return;
+    }
+    if (onBack != null && const {'ارجع', 'رجوع', 'ارجع ورا', 'ارجع خطوه', 'back', 'go back'}.contains(direct)) {
+      await onBack!();
+      return;
+    }
+    if (onVoiceSettings != null && const {'صوت المساعد', 'اعدادات الصوت', 'افتح اعدادات الصوت', 'غير الصوت'}.contains(direct)) {
+      await onVoiceSettings!();
+      return;
+    }
+    if (onCapturePage != null && const {'صور ورقه', 'صور صفحه', 'صور مستند'}.contains(direct)) {
+      await onCapturePage!();
+      return;
+    }
+    final startCamera = const {'شغل الكاميرا', 'ابدا البث', 'شغل الكاميرا المباشره', 'ابدا الوصف', 'start camera'}.contains(direct);
+    if (onCamera != null && (startCamera || const {'اقفل الكاميرا', 'انهي الجلسه', 'انهي البث', 'close camera'}.contains(direct))) {
+      await onCamera!(startCamera);
+      return;
+    }
     // Only match whole commands, never a question about walking or a negation.
-    final enabled = _walkingCommand(transcript);
+    final enabled = _walkingCommand(direct);
     if (enabled != null && executor?.onWalkingMode != null) {
       await executor!.execute(VoiceAction(type: VoiceActionType.toggleWalkingMode, enabled: enabled));
       return;
@@ -375,7 +403,7 @@ class GlobalVoiceController {
       await liveVoice(transcript);
       return;
     }
-    AppLogger.instance.log('voice', 'AI unavailable — deterministic path for "$transcript"');
+    AppLogger.instance.log('voice', 'AI unavailable — deterministic path');
     await onDocumentCommand?.call(command);
   }
 
