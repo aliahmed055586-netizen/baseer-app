@@ -96,7 +96,7 @@ jobs:
       - name: Check deployed gateway health and anonymous access
         run: |
           node <<'JS'
-          const base = 'https://baseer-api-ali-2986.vercel.app/api/';
+          const base = 'https://baseer-api.vercel.app/api/';
           (async () => {
             const request = path => fetch(base + path, {signal: AbortSignal.timeout(20000), redirect: 'manual'});
             const health = await request('health');
@@ -106,3 +106,26 @@ jobs:
             if (!health.ok || data?.service !== 'baseer-api' || data.version !== 2 || status.status !== 401) process.exitCode = 1;
           })().catch(e => {console.log(`::error::Gateway connection: ${e.cause?.code || e.name}`); process.exitCode = 1;});
           JS
+  emulator:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Baseer-Android
+      - name: Check delivered package
+        run: sha256sum -c Baseer.sha256
+      - name: Enable Android emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install Baseer.apk
+            adb shell am start -W -n com.scribe_me.app/.MainActivity
+            sleep 12
+            adb shell pidof com.scribe_me.app
+            adb shell dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity).*com.scribe_me.app'

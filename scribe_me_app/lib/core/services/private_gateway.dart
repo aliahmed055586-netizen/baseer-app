@@ -5,7 +5,7 @@ import '../config/app_config.dart';
 /// Service availability comes from the authenticated gateway, never from a user-entered key.
 class PrivateGateway extends ChangeNotifier {
   int _attempt = 0;
-  static const root = 'https://baseer-api-ali-2986.vercel.app/api';
+  static const root = 'https://baseer-api.vercel.app/api';
   static const configured = AppConfig.accounts;
   Future<String> Function()? tokenProvider;
   Set<String> _services = {};
