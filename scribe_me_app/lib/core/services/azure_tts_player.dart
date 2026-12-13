@@ -34,14 +34,24 @@ class AzureTtsPlayer {
   String? lastFailure;
   AudioPlayer? _promptPlayer;
 
-  Future<bool> playPrompt(BaseerPrompt prompt, bool Function() current) async {
+  Future<bool> playPrompt(BaseerPrompt prompt, bool Function() current) =>
+      playAsset(prompt.path, current);
+
+  Future<bool> playAsset(String path, bool Function() current, {bool scene = false}) async {
     if (!current()) return false;
     final player = _promptPlayer ??= AudioPlayer();
     try {
-      await player.setAsset(prompt.path).timeout(const Duration(seconds: 3));
+      await player.setAsset(path).timeout(Duration(milliseconds: scene ? 550 : 3000));
+      if (!current()) return false;
+      final speed = scene ? switch (config.pace) {
+        SpeechPace.slow => 0.90,
+        SpeechPace.normal => 1.0,
+        SpeechPace.fast => 1.12,
+      } : 1.0;
+      if (player.speed != speed) await player.setSpeed(speed);
       if (!current()) return false;
       await player.play().timeout(const Duration(seconds: 40));
-      if (!current() || player.processingState != ProcessingState.completed) return false;
+      if (player.processingState != ProcessingState.completed) return false;
       await player.pause();
       return current();
     } on Object {
@@ -127,7 +137,17 @@ class AzureTtsPlayer {
     try {
       var next = _fetch(chunks.first, token);
       while (active() && done < chunks.length) {
-        final audio = await next;
+        // A scene can expire before synthesis finishes. Release the queue
+        // promptly rather than blocking newer descriptions for ten seconds.
+        final watch = Timer.periodic(const Duration(milliseconds: 100), (_) {
+          if (!active()) token.cancel('superseded');
+        });
+        final (List<int>, bool)? audio;
+        try {
+          audio = await next;
+        } finally {
+          watch.cancel();
+        }
         if (!active()) break;
         if (audio == null) throw StateError('speech unavailable');
         final dir = await getTemporaryDirectory();

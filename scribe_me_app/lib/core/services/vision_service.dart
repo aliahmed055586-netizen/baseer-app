@@ -170,10 +170,15 @@ class VisionService {
       'من غير تقدير مسافات أو خطوات. مثال للأسلوب فقط لو ظاهر كرسي: قدامك كرسي. لو فيه نص واضح اقراه في نفس الجملة. '
       'ممنوع اختراع تفاصيل أو تأكيد أمان الطريق أو إعطاء أمر بالحركة. لو مش واضح قول مش واضح.';
 
+  static const String quickPromptAr =
+      'أنت عين شخص كفيف مصري. بالعامية المصرية صف أهم عائق أو شخص أو شيء ظاهر بجملة قصيرة فقط. '
+      'لو الجهة واضحة اكتب الجهة (قدامك أو على يمينك أو على شمالك) ثم اسم الشيء بلا مقدمات. '
+      'احتفظ بأي تفاصيل خطر مهمة. لو مش واضح قول الصورة مش واضحة. لا تقدّر مسافات أو تؤكد الأمان أو تأمر بالحركة.';
+
   static const String geminiWalkingPromptAr =
       'أنت مرشد حركة وأمان لشخص كفيف مصري. صف العوائق الظاهرة فقط، خصوصا أي سلمة أو درج والأبواب والحفر. '
       'ابدأ بـ [PROXIMITY: CLOSE] لو ظهر عائق قريب جدا أو [PROXIMITY: NEAR] لعائق ظاهر أبعد. '
-      'بعد العلامة قول العائق وجهته بالعامية المصرية في ست كلمات بالكتير. لا تخمن المسافات أو عدد الخطوات. '
+      'بعد العلامة قول الجهة لو واضحة (قدامك أو على يمينك أو على شمالك) ثم اسم العائق بالعامية المصرية في ست كلمات بالكتير. احتفظ بتفاصيل الخطر. لا تخمن المسافات أو عدد الخطوات. '
       'لو مفيش عائق واضح اكتب [PROXIMITY: NONE] مش قادر أحدد أمان الطريق. '
       'ممنوع تأكيد الأمان أو إعطاء تعليمات بالحركة أو العبور.';
 
@@ -381,6 +386,7 @@ class VisionService {
     required bool arabic,
     bool walking = false,
     bool prepared = false,
+    bool concise = false,
     CancelToken? cancelToken,
   }) async {
     _analysedFrames++;
@@ -397,13 +403,14 @@ class VisionService {
       // Android preview JPEGs are already upright and bounded. Avoid a
       // second decode, isolate launch and lossy re-encode for each frame.
       final frame = prepared ? jpeg : await compute(_sceneFrame, jpeg);
+      final prompt = walking ? geminiWalkingPromptAr : concise ? quickPromptAr : geminiPromptAr;
       for (final provider in _imageProviders(preference)) {
         if (cancelled()) break;
         try {
           final text = provider == VisionProviderPreference.nvidia
               ? await _describeRemotely(frame, arabic: arabic, cancelToken: cancelToken,
-                  promptOverride: walking ? geminiWalkingPromptAr : geminiPromptAr)
-              : await _describeWithGemini(frame, arabic: arabic, walking: walking, maxTokens: walking ? 96 : 160,
+                  promptOverride: prompt)
+              : await _describeWithGemini(frame, arabic: arabic, walking: walking, promptOverride: prompt, maxTokens: walking ? 96 : concise ? 80 : 160,
                   cancelToken: cancelToken);
           if (text == null || cancelled()) continue;
           final (proximity, spoken) = parseProximity(text);

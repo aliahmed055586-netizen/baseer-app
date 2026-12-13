@@ -344,6 +344,13 @@ class GlobalVoiceController {
     final liveVoice = onLiveVoice;
     final inLive = _tabIndex == liveTabIndex;
 
+    if (inLive && liveVoice != null && const {
+      'وصف مختصر', 'الوصف المختصر', 'اختصر الوصف', 'وصف تفصيلي',
+      'الوصف التفصيلي', 'وصف مفصل', 'وصف تفاعلي', 'الوصف التفاعلي', 'اسال بس',
+    }.contains(direct)) {
+      await liveVoice(direct);
+      return;
+    }
     if (inLive && liveVoice != null && (ObjectSearch.requestedTarget(transcript) != null ||
         ObjectSearch.cancelRequested(transcript))) {
       await liveVoice(transcript);

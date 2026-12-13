@@ -29,6 +29,12 @@ import '../../../../core/services/vibration_service.dart';
 import '../../../../core/storage/prefs_service.dart';
 import '../../../../data/repositories/live_assist_repository.dart';
 
+enum DescriptionMode {
+  concise('مختصر'), detailed('تفصيلي'), interactive('تفاعلي');
+  const DescriptionMode(this.label);
+  final String label;
+}
+
 class LiveAssistState extends Equatable {
   const LiveAssistState({
     this.stage = LiveStage.idle,
@@ -48,6 +54,7 @@ class LiveAssistState extends Equatable {
     this.speed = 'default',
     this.language = 'en',
     this.walkingMode = false,
+    this.descriptionMode = DescriptionMode.concise,
     this.listening = false,
     this.searchTarget = '',
     this.narrationPaused = false,
@@ -74,6 +81,7 @@ class LiveAssistState extends Equatable {
 
   /// Walking & Navigation Mode: hazard-only narration, faster sampling, and a
   /// gentle chime + haptic before each warning (see [toggleWalkingMode]).
+  final DescriptionMode descriptionMode;
   final bool walkingMode;
 
   /// True while the microphone is open so the user can cut in (barge-in).
@@ -102,6 +110,7 @@ class LiveAssistState extends Equatable {
     String? speed,
     String? language,
     bool? walkingMode,
+    DescriptionMode? descriptionMode,
     bool? listening,
     bool? narrationPaused,
     String? searchTarget,
@@ -127,6 +136,7 @@ class LiveAssistState extends Equatable {
         speed: speed ?? this.speed,
         language: language ?? this.language,
         walkingMode: walkingMode ?? this.walkingMode,
+        descriptionMode: descriptionMode ?? this.descriptionMode,
         listening: listening ?? this.listening,
         narrationPaused: narrationPaused ?? this.narrationPaused,
         searchTarget: searchTarget ?? this.searchTarget,
@@ -158,6 +168,7 @@ class LiveAssistState extends Equatable {
         // Must be listed, or `emit` treats the new state as unchanged (Equatable)
         // and both the toggle UI and the walking flag silently never update.
         walkingMode,
+        descriptionMode,
         listening,
         narrationPaused,
         searchTarget,
@@ -234,7 +245,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       try {
         spoken = await _tts.speakWhileCurrent(text, localeCode: code,
             valid: () => generation == _speechGeneration && (valid?.call() ?? true),
-            localOnly: priority && (state.walkingMode || update != null));
+            liveScene: true, localOnly: state.walkingMode || (priority && update != null));
       } finally {
         if (update != null) _memory.complete(update, spoken);
         if (generation == _speechGeneration) _markSpeaking(false);
@@ -290,10 +301,10 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
             // Haptics are immediate. Do not consume the frame lifetime waiting
             // for a second tone or a slow audio plugin before speaking.
             await _chime.play(times: times).timeout(
-              const Duration(milliseconds: 220), onTimeout: () {});
+              const Duration(milliseconds: 120), onTimeout: () {});
             if (!valid()) return false;
             spoken = await _tts.speakWhileCurrent(text, localeCode: _voiceLocale,
-                localOnly: true, valid: () => generation == _speechGeneration && valid());
+                liveScene: true, localOnly: true, valid: () => generation == _speechGeneration && valid());
             return spoken;
           } finally {
             _memory.complete(update, spoken);
@@ -465,6 +476,13 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// Public and side-effect-light so the whole conversation policy is testable
   /// without a microphone.
   Future<void> submitSpokenQuery(String transcript) async {
+    final requested = switch (VoiceIntentParser.withoutWake(transcript)) {
+      'وصف مختصر' || 'الوصف المختصر' || 'اختصر الوصف' => DescriptionMode.concise,
+      'وصف تفصيلي' || 'الوصف التفصيلي' || 'وصف مفصل' => DescriptionMode.detailed,
+      'وصف تفاعلي' || 'الوصف التفاعلي' || 'اسال بس' => DescriptionMode.interactive,
+      _ => null,
+    };
+    if (requested != null) return setDescriptionMode(requested);
     if (ObjectSearch.cancelRequested(transcript)) {
       if (_search != null || state.searchTarget.isNotEmpty) return pauseNarration();
       _searchTurn++;
@@ -514,6 +532,21 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     AppLogger.instance.log('live', 'narration paused (voice or control)');
   }
 
+  Future<void> setDescriptionMode(DescriptionMode mode) async {
+    if (_closing || isClosed || state.walkingMode || state.stage == LiveStage.preparing ||
+        state.stage == LiveStage.ending || mode == state.descriptionMode) return;
+    _dropSearch();
+    _visionTimer?.cancel();
+    final silence = cancelSpeech(reason: 'description mode');
+    final generation = _visionGeneration;
+    _memory.clear();
+    _lastCapture = -5000;
+    emit(state.copyWith(descriptionMode: mode, beats: const [], searchTarget: '',
+        narrationPaused: mode == DescriptionMode.interactive, clearNotice: true));
+    await silence;
+    if (!_stale(generation) && _tabVisible() && !state.narrationPaused) _startVisionLoop();
+  }
+
   Future<void> resumeNarration() async {
     if (_search != null || (state.beats.isNotEmpty && state.beats.last.source == 'find')) {
       await pauseNarration();
@@ -524,7 +557,9 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       _say(_spoken('narration_running', _voiceLocale));
       return;
     }
-    emit(state.copyWith(narrationPaused: false));
+    emit(state.copyWith(narrationPaused: false,
+        descriptionMode: state.descriptionMode == DescriptionMode.interactive
+            ? DescriptionMode.concise : state.descriptionMode));
     if (state.stage == LiveStage.live) _startVisionLoop();
     AppLogger.instance.log('live', 'narration resumed (voice or control)');
     _say(_spoken('narration_resumed', _voiceLocale));
@@ -749,14 +784,14 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     // different, colder assistant.
     'ar': {
       'voice_preview': 'إزيّك، أنا بَصير. هاقولّك إيه اللي ظاهر في الصورة.',
-      'started': 'بشغّل الكاميرا.',
+      'started': 'الكاميرا شغّالة.',
       'mic_unavailable': 'الميكروفون مش متاح.',
       'mic_on': 'الميكروفون شغال.',
       'mic_off': 'قفلت الميكروفون.',
-      'ended': 'خلصت الجلسة. لو احتاجتني قوللي.',
+      'ended': 'خلصت الجلسة.',
       'language_set': 'شغلتلك الصوت العربي.',
-      'vision_unavailable': 'الصورة مش واضحة دلوقتي. هجرّب تاني.',
-      'walking_unavailable': 'تنبيهات المشي مش متاحة. محتاج خدمة رؤية متصلة.',
+      'vision_unavailable': 'الصورة مش واضحة.',
+      'walking_unavailable': 'تنبيهات المشي مش متاحة.',
       'walking_on': 'شغلتلك وضع المشي. ما تعتمدش على التنبيهات لوحدها.',
       'walking_off': 'وقفت وضع المشي',
       'listening_on': 'الميكروفون مفتوح، اتكلم معايا وقت ما تحب.',
@@ -830,7 +865,8 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
         _memory.clear();
         _lastCapture = -5000;
         _lastObjectCue = -6000;
-        emit(state.copyWith(walkingMode: next, searchTarget: '', beats: const [],
+        emit(state.copyWith(walkingMode: next,
+          descriptionMode: next ? DescriptionMode.concise : state.descriptionMode, searchTarget: '', beats: const [],
           narrationPaused: next ? false : state.narrationPaused, clearNotice: true));
         if (state.isLive) _startVisionLoop();
       }
@@ -934,12 +970,14 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
         return;
       }
       emit(state.copyWith(stage: LiveStage.live, micOn: mic, walkingMode: walking,
+          descriptionMode: walking ? DescriptionMode.concise : state.descriptionMode,
+          narrationPaused: !walking && state.descriptionMode == DescriptionMode.interactive,
           notice: screenShare ? 'live_feature_unavailable' :
               mic ? null : 'live_assist_microphone_unavailable'));
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (session == _session && !isClosed) emit(state.copyWith(elapsed: state.elapsed + 1));
       });
-      if (!walking) _say(_spoken(mic ? 'started' : 'mic_unavailable', _voiceLocale), priority: true);
+      if (!walking && !mic) _say(_spoken('mic_unavailable', _voiceLocale), priority: true);
       _startVisionLoop();
       if (mic) unawaited(_startListening());
     } on Object catch (error, stack) {
@@ -1030,7 +1068,12 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   }
 
   void cameraReady() {
-    if (_closing || isClosed || !state.isLive || state.narrationPaused) return;
+    if (_closing || isClosed || !state.isLive) return;
+    if (!state.walkingMode && state.micOn && _frames.isAttached && _tabVisible()) {
+      _say(_spoken('started', _voiceLocale), valid: () => state.isLive &&
+          _frames.isAttached && _tabVisible() && !state.walkingMode);
+    }
+    if (state.narrationPaused) return;
     _memory.clear();
     _search?.resetCandidate();
     _lastCapture=-5000;
@@ -1062,7 +1105,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     }
     emit(state.copyWith(notice: key, beats: const []));
     _say(key=='scene_obscured'
-        ? (_voiceLocale.startsWith('ar')?'الصورة مش واضحة. راجع الإضاءة وعدسة الكاميرا.':'Image unclear. Check the lighting and lens.')
+        ? (_voiceLocale.startsWith('ar')?'الصورة مش واضحة.':'Image unclear. Check the lighting and lens.')
         : key == 'walk_late'
         ? (_voiceLocale.startsWith('ar') ? 'الاتصال بطيء. مفيش تنبيه حديث.' : 'Slow connection. No fresh alert.')
         : key == 'camera_unavailable'
@@ -1137,6 +1180,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       final budget = limit - age.elapsed;
       final captured=age.elapsedMilliseconds;
       final request = _vision.describe(jpeg, arabic: arabic, walking: walking,
+          concise: !walking && state.descriptionMode == DescriptionMode.concise,
           prepared:_frames.usesPreview, cancelToken: token);
       final result = await (canFallback
           ? request.timeout(budget - const Duration(seconds: 1), onTimeout: () {
@@ -1173,6 +1217,11 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
         return age.elapsed < limit;
       }
       if (urgent && result.proximity == ProximityLevel.none) {
+        if (_speaking) {
+          _speechGeneration++;
+          _speech = Future.value();
+          unawaited(_tts.stop());
+        }
         _say(text,priority:true,valid:valid,update:update);
       } else {
         _sayWithAlert(update, result.proximity, valid);
@@ -1188,7 +1237,16 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     } finally {
       deadline.cancel();
       token.cancel();
-      if (identical(token, _inFlight)) _inFlight = null;
+      if (identical(token, _inFlight)) {
+        _inFlight = null;
+        // If analysis spanned a walking tick, don't idle until the next one.
+        // Keep the same minimum upload spacing and never overlap requests.
+        if (walking && _frames.usesPreview && current() && !state.narrationPaused &&
+            !_obscured && age.elapsed >= _walkingInterval && _visionMisses == 0) {
+          _resample?.cancel();
+          _resample = Timer(const Duration(milliseconds: 60), () => unawaited(_analyseFrame()));
+        }
+      }
     }
   }
 

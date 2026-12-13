@@ -10,6 +10,7 @@ class RecordingTts extends TtsService {
     String? localeCode,
     bool Function()? valid,
     bool localOnly = false,
+    bool liveScene = false,
   }) async {
     if (valid?.call() == false) return false;
     if (localeCode?.startsWith('ar') == true) arabic.add(text);

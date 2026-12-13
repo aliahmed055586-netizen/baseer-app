@@ -103,7 +103,7 @@ class _SlowVision extends VisionService {
 
   @override
   Future<VisionDescription> describe(Uint8List jpeg, {required bool arabic,
-      bool walking = false, bool prepared=false, CancelToken? cancelToken}) {
+      bool walking = false, bool prepared=false, bool concise=false, CancelToken? cancelToken}) {
     token = cancelToken;
     if (!received.isCompleted) received.complete(jpeg);
     return response.future;
@@ -193,6 +193,25 @@ void main() {
         SpeechService(),
         VibrationService(),
       );
+
+  test('spoken description switches cancel automatic uploads until resumed', () async {
+    final cubit = buildCubit(const _GrantingPermissions());
+    addTearDown(cubit.close);
+    expect(cubit.state.descriptionMode, DescriptionMode.concise);
+    await cubit.submitSpokenQuery('يا بصير وصف تفاعلي');
+    await cubit.startSession();
+    expect(cubit.state.narrationPaused, isTrue);
+    await cubit.submitSpokenQuery('وصف تفصيلي');
+    expect(cubit.state.descriptionMode, DescriptionMode.detailed);
+    expect(cubit.state.narrationPaused, isFalse);
+    await cubit.submitSpokenQuery('وصف تفاعلي');
+    await cubit.resumeNarration();
+    expect(cubit.state.descriptionMode, DescriptionMode.concise);
+    await cubit.toggleWalkingMode();
+    await cubit.submitSpokenQuery('وصف تفاعلي');
+    expect(cubit.state.walkingMode, isTrue);
+    expect(cubit.state.narrationPaused, isFalse);
+  });
 
   test('walking mode does not claim to be active without vision', () async {
     final cubit = buildCubit(const _GrantingPermissions(),

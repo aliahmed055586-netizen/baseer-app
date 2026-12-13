@@ -464,7 +464,7 @@ class _NavBarScreenState extends State<NavBarScreen>
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                AppConfig.plusPreview && _index == 0 ? 'بصير صوت  •  1.2.0' : tabTitle,
+                AppConfig.plusPreview && _index == 0 ? 'Baseer  •  1.3.0' : tabTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppTypography.section.copyWith(

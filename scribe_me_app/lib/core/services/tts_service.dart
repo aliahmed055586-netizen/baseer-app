@@ -7,6 +7,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'app_logger.dart';
 import 'azure_tts_player.dart';
 import 'baseer_prompts.dart';
+import 'scene_clips.dart';
 import 'egyptian_speech_chunker.dart';
 import 'tts_voice_selector.dart';
 
@@ -264,6 +265,7 @@ class TtsService {
     String? localeCode,
     bool Function()? valid,
     bool localOnly = false,
+    bool liveScene = false,
   }) async {
     if (_muted || text.trim().isEmpty || valid?.call() == false) return false;
     final id = ++_stopGeneration;
@@ -279,6 +281,14 @@ class TtsService {
 
       final arabic = _locale(localeCode).startsWith('ar');
       if (arabic && neural != null) {
+        final path = liveScene ? SceneClips.asset(text) : null;
+        if (path != null) {
+          if (await neural.playAsset(path, current, scene: true)) {
+            _spokenUtterances++;
+            return true;
+          }
+          if (!current()) return false;
+        }
         for (final prompt in BaseerPrompt.values) {
           if (text != prompt.text) continue;
           if (await neural.playPrompt(prompt, current)) {
@@ -290,7 +300,7 @@ class TtsService {
         }
       }
       final useCloud = arabic && !localOnly && neural != null && neural.enabled;
-      final chunks = EgyptianSpeechChunker.split(text, maxLength: EgyptianSpeechChunker.maxChunkLength);
+      final chunks = EgyptianSpeechChunker.split(text, maxLength: liveScene && useCloud ? 110 : EgyptianSpeechChunker.maxChunkLength);
       var first = 0;
       if (useCloud) {
         if (!neural.hasProxy && neural.gateway != null) {

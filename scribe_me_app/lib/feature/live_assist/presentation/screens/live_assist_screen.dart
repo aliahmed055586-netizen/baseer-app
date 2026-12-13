@@ -208,6 +208,20 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
             _walkingModeToggle(theme, state),
             const SizedBox(height: 12),
           ],
+          if (!state.walkingMode && state.stage != LiveStage.preparing && state.stage != LiveStage.ending) ...[
+            Text('أسلوب الوصف', style: theme.textTheme.titleMedium),
+            Wrap(spacing: 8, children: [
+              for (final mode in DescriptionMode.values)
+                ChoiceChip(label: Text(mode.label), selected: state.descriptionMode == mode,
+                  onSelected: (_) => context.read<LiveAssistCubit>().setDescriptionMode(mode)),
+            ]),
+            Semantics(liveRegion: true, child: Text(switch (state.descriptionMode) {
+              DescriptionMode.concise => 'وصف سريع لأهم حاجة ومكانها.',
+              DescriptionMode.detailed => 'تفاصيل أكتر عن المشهد والنص الظاهر.',
+              DescriptionMode.interactive => 'الوصف التلقائي متوقف. اسأل عن الصورة أو قول «كمّل» للرجوع للمختصر.',
+            })),
+            const SizedBox(height: 12),
+          ],
           _sessionCardWithViewfinder(theme, state),
           const SizedBox(height: AppSpacing.md),
           if (state.isLive || state.stage == LiveStage.ending) _controls(theme, state),
