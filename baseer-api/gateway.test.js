@@ -68,6 +68,7 @@ const speech = {
 };
 test("health is public, all other routes fail closed", async () => {
   assert.equal((await run("health")).code, 200);
+  assert.equal((await run("health")).value.speechRevision, 3);
   assert.equal((await run("tts", speech)).code, 503);
   env.SUPABASE_PUBLISHABLE_KEY = "test";
   assert.equal((await run("status", null, "bad.jwt.signature")).code, 401);

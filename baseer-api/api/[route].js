@@ -31,7 +31,7 @@ module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "private, no-store");
   const fail = (n) => res.status(n).json({ error: n });
   if (r === "health" && req.method === "GET")
-    return res.json({ service: "baseer-api", version: 2 });
+    return res.json({ service: "baseer-api", version: 2, speechRevision: 3 });
   const bearer = req.headers.authorization;
   if (
     typeof bearer !== "string" ||
@@ -130,7 +130,7 @@ module.exports = async (req, res) => {
               dialect: "egy",
               languageId: "ar",
             },
-            1500,
+            6500,
           );
           if (h.ok) {
             const d = Buffer.from(await h.arrayBuffer());
