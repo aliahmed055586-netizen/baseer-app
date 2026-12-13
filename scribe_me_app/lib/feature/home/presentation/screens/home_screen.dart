@@ -16,6 +16,8 @@ import '../cubit/scan_cubit.dart';
 import '../../../profile/presentation/widgets/egyptian_voice_settings_card.dart';
 import 'chat_screen.dart';
 import 'screen_description_card.dart';
+import 'phone_assistant_card.dart';
+import '../../../../core/voice/phone_assistant.dart';
 import 'file_history_screen.dart';
 
 /// Home = the assistive hub: load a document, read it aloud, jump to the reader,
@@ -24,7 +26,8 @@ import 'file_history_screen.dart';
 /// The order is the order a blind user needs it: what the app is, what it can do
 /// in one tap, what is loaded right now, then what was loaded before.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, this.startWalking});
+  const HomeScreen({super.key, this.startWalking, this.assistant});
+  final PhoneAssistant? assistant;
   final Future<void> Function()? startWalking;
 
   static const String route = '/navBar';
@@ -122,6 +125,8 @@ class _HomeScreenState extends State<HomeScreen> {
             if (AppConfig.localMedia) ...[
               _actions(),
               if (AppConfig.accounts) ...[
+                const SizedBox(height: 12),
+                if (widget.assistant != null) PhoneAssistantCard(widget.assistant!),
                 const SizedBox(height: 12),
                 const ScreenDescriptionCard(),
               ],

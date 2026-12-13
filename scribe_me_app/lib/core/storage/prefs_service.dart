@@ -95,6 +95,8 @@ class PrefsService {
   bool get faceConsentGiven => flag(_kFaceConsent);
   Future<void> setFaceConsent(bool v) => setFlag(_kFaceConsent, v);
 
+  String get wakeName => _prefs.getString('assistant_wake_name') ?? 'بصير';
+  Future<void> setWakeName(String value) => _prefs.setString('assistant_wake_name', value);
   String get aiName => _prefs.getString(_kAiName) ?? 'Nova';
   Future<void> setAiName(String v) => _prefs.setString(_kAiName, v);
 

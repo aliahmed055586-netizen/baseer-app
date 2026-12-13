@@ -49,6 +49,12 @@ class ScreenCaptureService : Service() {
                 channel?.invokeMethod("ended", true)
             }
         }
+        fun describeNow(): Boolean {
+            val service = instance ?: return false
+            if (hostVisible || service.busy || !service.allowed()) return false
+            service.capture(true)
+            return true
+        }
         fun stop(context: Context) {
             consent = null
             instance?.finishSession()

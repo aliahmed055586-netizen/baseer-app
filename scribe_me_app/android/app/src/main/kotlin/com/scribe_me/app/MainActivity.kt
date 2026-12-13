@@ -64,6 +64,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private val scoRouter: LegacyBluetoothScoRouter by lazy { LegacyBluetoothScoRouter(this) }
 
+    private val contactsWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var pendingProjection: Boolean? = null
     private val projectionRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { response ->
         val automatic = pendingProjection ?: return@registerForActivityResult
@@ -253,6 +254,40 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
+        MethodChannel(messenger, "baseer/assistant").also { AudioRecordingService.channel = it }.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "enabled" -> result.success(WhatsAppAssist.connected != null)
+                "settings" -> {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        result.success(true)
+                    } catch (_: Exception) { result.success(false) }
+                }
+                "cancel" -> { WhatsAppAssist.connected?.cancel(); result.success(true) }
+                "describe" -> result.success(ScreenCaptureService.describeNow())
+                "find", "confirm" -> {
+                    val name = call.argument<String>("name").orEmpty()
+                    val text = call.argument<String>("text").orEmpty()
+                    val phone = call.argument<String>("phone").orEmpty()
+                    val find = call.method == "find"
+                    if (!AudioRecordingService.usable(this) || ScreenCaptureService.isRunning) {
+                        result.success(null)
+                    } else contactsWorker.execute {
+                        val list = runCatching { LocalRecipients.find(applicationContext, name) }.getOrDefault(emptyList())
+                        runOnUiThread {
+                            val service = WhatsAppAssist.connected
+                            if (isDestroyed || !AudioRecordingService.usable(this) || ScreenCaptureService.isRunning) {
+                                result.success(null)
+                            } else if (find) result.success(list)
+                            else if (service == null || list.none { it["phone"] == phone && it["name"] == name }) result.success(false)
+                            else service.send(name, phone, text, list.size == 1, result)
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         MethodChannel(messenger, CHANNEL_AUDIO_SVC).setMethodCallHandler { call, result ->
             when (call.method) {
                 "startAudioService" -> result.success(AudioRecordingService.start(this))
@@ -413,6 +448,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        contactsWorker.shutdownNow()
+        AudioRecordingService.stop(this)
+        AudioRecordingService.channel = null
         pendingProjection = null
         ScreenCaptureService.stop(this)
         ScreenCaptureService.channel = null

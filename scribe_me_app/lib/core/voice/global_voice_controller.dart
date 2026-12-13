@@ -75,6 +75,7 @@ class GlobalVoiceController {
 
   bool enabled = true;
   bool conversationActive = false;
+  bool Function(String raw, bool finalResult, bool guarded)? phoneInput;
 
   bool _started = false;
   int _generation = 0;
@@ -184,6 +185,7 @@ class GlobalVoiceController {
     final now = DateTime.now();
     final recent = _speechEndedAt == null ? null : now.difference(_speechEndedAt!);
     final guarded = speaking.value || (recent != null && recent < selfHearingTail);
+    if (phoneInput?.call(text, isFinal, guarded) == true) return;
     final normalized = VoiceIntentParser.normalize(text);
     if (normalized.isEmpty) return;
     final addressed = VoiceIntentParser.addressed(text);

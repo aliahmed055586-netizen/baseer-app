@@ -6,6 +6,8 @@ import '../../../profile/presentation/widgets/egyptian_voice_settings_card.dart'
 import 'dart:async';
 import '../../../auth/presentation/cubit/session_cubit.dart';
 import 'dart:io';
+import '../../../../core/voice/phone_assistant.dart';
+import '../../../../core/services/tts_service.dart';
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
@@ -60,6 +62,8 @@ class _NavBarScreenState extends State<NavBarScreen>
   final _bridge = getIt<PlatformBridge>();
 
   bool _switchingMic = false;
+  late final _assistant = PhoneAssistant(getIt<GlobalVoiceController>(), getIt<SpeechService>(),
+      getIt<TtsService>(), _bridge, () => mounted && context.read<SessionCubit>().state.isAuthenticated);
 
   @override
   void initState() {
@@ -368,6 +372,7 @@ class _NavBarScreenState extends State<NavBarScreen>
     if (_switchingMic || controller.conversationActive) return;
     _switchingMic = true;
     try {
+      if (_assistant.value) await _assistant.stop();
       await controller.toggle();
       if (mounted && controller.enabled && !controller.started) _micHelp();
       await getIt<PrefsService>().setGlobalVoice(controller.enabled);
@@ -410,11 +415,15 @@ class _NavBarScreenState extends State<NavBarScreen>
         (state == AppLifecycleState.paused ||
             state == AppLifecycleState.hidden)) {
       _background = true;
+      _assistant.background = true;
+      if (_assistant.value) return;
       unawaited(context.read<ScanCubit>().stopReading());
       unawaited(voice.stop());
       unawaited(getIt<VoiceUiService>().stop());
     } else if (_background && state == AppLifecycleState.resumed) {
       _background = false;
+      _assistant.background = false;
+      if (_assistant.value) return;
       if (voice.enabled) unawaited(_resumeVoice(voice));
     }
   }
@@ -426,6 +435,7 @@ class _NavBarScreenState extends State<NavBarScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _assistant.dispose();
     _shareSub?.cancel();
     getIt<LiveAssistBridge>().detach();
     final controller = getIt<GlobalVoiceController>()
@@ -503,7 +513,7 @@ class _NavBarScreenState extends State<NavBarScreen>
         child: IndexedStack(
           index: _index,
           children: [
-            TickerMode(enabled: _index == 0, child: HomeScreen(startWalking: () async {
+            TickerMode(enabled: _index == 0, child: HomeScreen(assistant: _assistant, startWalking: () async {
               await _navigateToScreen('live');
               if (!mounted || _index != 2) return;
               await getIt<LiveAssistBridge>().walkingMode?.call(true);
