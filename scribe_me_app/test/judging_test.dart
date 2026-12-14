@@ -24,7 +24,7 @@ class _Samples extends AzureTtsPlayer {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('cloud consent never opts the user into a device voice', () async {
+  test('device speech and fallback are defaults; explicit opt-out survives restart', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await PrefsService.create();
     expect(prefs.globalVoice, isFalse);
@@ -34,7 +34,9 @@ void main() {
     await prefs.setCloudSpeech(false);
     expect((await PrefsService.create()).cloudSpeech, isFalse);
     await prefs.setCloudSpeech(true);
-    expect(prefs.allowDeviceFallback, isFalse);
+    expect(prefs.allowDeviceFallback, isTrue);
+    await prefs.setDeviceFallback(false);
+    expect((await PrefsService.create()).allowDeviceFallback, isFalse);
     await prefs.setDeviceFallback(true);
     expect((await PrefsService.create()).allowDeviceFallback, isTrue);
   });

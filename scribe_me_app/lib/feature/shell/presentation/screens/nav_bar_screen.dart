@@ -102,27 +102,31 @@ class _NavBarScreenState extends State<NavBarScreen>
     await getIt<VoiceUiService>().announceScreen(tab.name, summary: tab.summary, options: tab.options);
   }
 
-  Future<void> _chooseSpeech() async {
+  bool _testingSpeaker = false;
+
+  Future<void> _restoreSpeaker() async {
+    if (_testingSpeaker) return;
+    _testingSpeaker = true;
     final prefs = getIt<PrefsService>();
-    if (!AppConfig.accounts || prefs.speechChosen || !mounted) return;
+    final tts = getIt<TtsService>();
     final voice = getIt<VoiceUiService>();
-    if (!voice.screenReader) unawaited(voice.announce(BaseerPrompt.choice.text));
-    final cloud = await showDialog<bool>(context: context, barrierDismissible: false, builder: (dialog) => PopScope(canPop: false, child: AlertDialog(
-      scrollable: true,
-      title: const Text('اختار صوت القراءة والوصف'),
-      content: const Text('صوت التنقّل مسجّل على الجهاز. الصوت المصري للردود المتغيّرة مختلف، وبيبعت النص المنطوق بما فيه محتوى الملفات لخدمة الصوت عبر الإنترنت، وبيستهلك من باقتك. لو الخدمة وقفت هننبّهك بتسجيل مصري بدل تغيير الصوت. تنبيهات الخطر العاجلة اللي ملهاش تسجيل مطابق بتستخدم صوت الجهاز فورًا. تقدر تغيّر اختيارك من إعدادات الصوت.'),
-      actions: [
-        FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('أوافق، استخدم الصوت المصري')),
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('صوت الجهاز • أسرع من غير انتظار السحابة')),
-      ],
-    )));
-    if (!mounted) return;
-    if (cloud != null) {
-      getIt<AzureTtsPlayer>().enabled = cloud;
-      await prefs.setCloudSpeech(cloud);
-    }
-    if (mounted && !_background && _index == 0) {
-      unawaited(voice.announceScreen('الرئيسية'));
+    getIt<AzureTtsPlayer>().enabled = false;
+    voice.enabled = true;
+    tts.setMuted(false);
+    try {
+      await Future.wait([voice.stop(), prefs.setCloudSpeech(false),
+        prefs.setVoiceUiGuidance(true)]);
+      if (!_canNavigate) return;
+      final played = await tts.speakWhileCurrent('صوت الجهاز شغّال. أنا بصير.',
+          localeCode: 'ar', localOnly: true, valid: () => _canNavigate);
+      if (!_canNavigate) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(played
+            ? 'تم اختيار صوت الجهاز. لو مش سامع، ارفع صوت الوسائط وافصل البلوتوث.'
+            : 'العينة لم تكتمل. تأكد من تثبيت صوت عربي في إعدادات تحويل النص إلى كلام.'),
+      ));
+    } finally {
+      _testingSpeaker = false;
     }
   }
 
@@ -186,7 +190,7 @@ class _NavBarScreenState extends State<NavBarScreen>
     controller.onLiveStop = () async => liveBridge.onStopSpoken?.call();
     await controller.setScreen(_index);
     if (!mounted) return;
-    await _chooseSpeech();
+    // Device speech starts immediately. Cloud synthesis stays opt-in in Settings.
     if (mounted && !getIt<AzureTtsPlayer>().enabled) {
       unawaited(getIt<TtsService>().init());
     }
@@ -540,6 +544,8 @@ class _NavBarScreenState extends State<NavBarScreen>
           ],
         ),
         actions: [
+          IconButton(tooltip: 'استعادة صوت الجهاز وتجربته',
+            icon: const Icon(Icons.volume_up_rounded), onPressed: _restoreSpeaker),
           IconButton(tooltip: 'اسمع الأوامر الصوتية',
             icon: const Icon(Icons.record_voice_over_rounded),
             onPressed: () => getIt<VoiceUiService>().announce(BaseerPrompt.help.text, force: true)),

@@ -126,7 +126,7 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
           if (_player.enabled) ...[
             AccessibleSwitchTile(
               title: 'السماح بصوت الجهاز كبديل',
-              subtitle: 'مقفول افتراضيًا لتثبيت الصوت المصري. تنبيهات الخطر العاجلة مستثناة.',
+              subtitle: 'مفعّل افتراضيًا عشان القراءة تكمّل لو السحابة اتأخرت. تقدر تقفله، باستثناء تنبيهات الخطر العاجلة.',
               value: _player.allowDeviceFallback,
               onChanged: (value) async {
                 setState(() => _player.allowDeviceFallback = value);

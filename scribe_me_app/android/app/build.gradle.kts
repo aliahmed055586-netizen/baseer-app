@@ -20,7 +20,7 @@ android {
 
     defaultConfig {
         applicationId = "com.scribe_me.app"
-        if (plusPreview) applicationIdSuffix = ".live142"
+        if (plusPreview) applicationIdSuffix = ".live143"
         manifestPlaceholders["launcherName"] = "Baseer"
         manifestPlaceholders["launcherIcon"] = if (plusPreview) "@mipmap/baseer_plus" else "@mipmap/ic_launcher"
         manifestPlaceholders["roundLauncherIcon"] = if (plusPreview) "@mipmap/baseer_plus" else "@mipmap/ic_launcher_round"

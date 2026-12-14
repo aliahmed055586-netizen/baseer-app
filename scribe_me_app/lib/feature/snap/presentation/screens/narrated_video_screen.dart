@@ -145,7 +145,8 @@ class _NarratedVideoScreenState extends State<NarratedVideoScreen> {
             toggled: _muted,
             onTap: () {
               setState(() => _muted = !_muted);
-              getIt<TtsService>().setMuted(_muted);
+              // Video mute is local: _syncNarration already skips muted segments.
+              if (_muted) unawaited(getIt<TtsService>().stop());
             },
             child: SizedBox(
               width: AppSpacing.touch,

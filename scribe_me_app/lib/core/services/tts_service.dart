@@ -327,11 +327,17 @@ class TtsService {
       var first = 0;
       if (useCloud) {
         neural.realtime = liveScene;
-        if (!neural.hasProxy && neural.gateway != null) {
-          await neural.gateway!.reconnect().timeout(const Duration(milliseconds: 1200), onTimeout: () => false);
+        try {
+          if (!neural.hasProxy && neural.gateway != null) {
+            await neural.gateway!.reconnect().timeout(const Duration(milliseconds: 1200), onTimeout: () => false);
+            if (!current()) return false;
+          }
+          if (neural.available) first = await neural.play(chunks, current);
+        } on Object {
           if (!current()) return false;
+          // Continue through the same user-selected fallback as a failed request.
+          await neural.stop();
         }
-        if (neural.available) first = await neural.play(chunks, current);
         if (id != _stopGeneration) return false;
         _spokenUtterances += first;
         if (first < chunks.length && !neural.allowDeviceFallback) {
@@ -354,7 +360,26 @@ class TtsService {
         if (!current()) return false;
         AppLogger.instance.log('tts', 'speak[$locale] ($_spokenUtterances)');
         audible.value = true;
-        final result = await _tts.speak(chunk).timeout(estimateSpeech(chunk));
+        var result = await _tts.speak(chunk).timeout(estimateSpeech(chunk));
+        // Some engines advertise a voice but reject it when its data is
+        // missing. Retry only an explicit rejection, never a timeout/stop.
+        if ((result == 0 || result == false || result == -1) &&
+            arabic && current()) {
+          _arabicVoice = null;
+          _activeLocale = '';
+          for (final tag in {locale, 'ar-SA', 'ar-EG', 'ar'}) {
+            if (!current()) return false;
+            final accepted = await _tts.setLanguage(tag)
+                .timeout(const Duration(milliseconds: 450));
+            if (accepted == 1 || accepted == true) {
+              _arabicLocale = tag;
+              _activeLocale = tag;
+              break;
+            }
+          }
+          if (!current()) return false;
+          result = await _tts.speak(chunk).timeout(estimateSpeech(chunk));
+        }
         if (id != _stopGeneration ||
             (result != 1 && result != true && result != null))
           return false;

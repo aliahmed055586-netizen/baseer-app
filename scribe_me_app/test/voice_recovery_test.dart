@@ -152,6 +152,14 @@ void main() {
     await controller.stop();
   });
 
+  test('installed regional voice beats a network-only Egyptian entry', () {
+    final choice = TtsVoiceSelector.pick([
+      {'name': 'ar-eg-network', 'locale': 'ar-EG', 'network_required': true},
+      {'name': 'installed', 'locale': 'ar-SA', 'network_required': false},
+    ], ['ar-EG', 'ar-SA']);
+    expect(choice!.voiceName, 'installed');
+  });
+
   test('prefer local Egyptian fallback and bound short clip stalls', () {
     final voice = TtsVoiceSelector.pick([
       {'name':'ar-eg-network', 'locale':'ar-EG'},
