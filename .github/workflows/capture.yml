@@ -1,0 +1,35 @@
+name: Render Baseer product screens
+on:
+  push:
+    branches: [arena/c7d0beca-baseer-app]
+    paths: ['.github/capture.dart','.github/workflows/capture.yml']
+permissions:
+  contents: write
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - working-directory: scribe_me_app
+        run: |
+          flutter pub get
+          cp ../.github/capture.dart test/capture_test.dart
+          sed -i "s|initialRoute: '/boot'|initialRoute: '/navBar'|;s/themeMode: themeState.materialMode/themeMode: ThemeMode.dark/" lib/app.dart
+          flutter test --dart-define=BASEER_PLUS=true --reporter expanded test/capture_test.dart >/tmp/details 2>&1 || head -65 /tmp/details | python3 ../.github/report.py
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for name in home scan live assistant login room; do
+            file=/tmp/$name.png
+            if test -f "$file"; then
+              python3 -c 'import base64,json,sys;json.dump(dict(encoding="base64",content=base64.b64encode(open(sys.argv[1],"rb").read()).decode()),sys.stdout)' "$file" >data.json
+              hash=$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/blobs" --input data.json --jq .sha)
+              echo "::notice::$name $hash"
+            fi
+          done
