@@ -110,7 +110,7 @@ class _NavBarScreenState extends State<NavBarScreen>
     final cloud = await showDialog<bool>(context: context, barrierDismissible: false, builder: (dialog) => PopScope(canPop: false, child: AlertDialog(
       scrollable: true,
       title: const Text('اختار صوت القراءة والوصف'),
-      content: const Text('صوت التنقّل مسجّل على الجهاز. الصوت المصري للردود المتغيّرة مختلف، وبيبعت النص المنطوق بما فيه محتوى الملفات لخدمة الصوت عبر الإنترنت، وبيستهلك من باقتك. لو الصوت المصري اتأخر هنستخدم صوت الجهاز، وتقدر تقفل البديل من الإعدادات. تنبيهات الخطر الفورية بتستخدم صوت الجهاز من غير انتظار الشبكة. تقدر تغيّر اختيارك من إعدادات الصوت.'),
+      content: const Text('صوت التنقّل مسجّل على الجهاز. الصوت المصري للردود المتغيّرة مختلف، وبيبعت النص المنطوق بما فيه محتوى الملفات لخدمة الصوت عبر الإنترنت، وبيستهلك من باقتك. لو الخدمة وقفت هننبّهك بتسجيل مصري بدل تغيير الصوت. تنبيهات الخطر العاجلة اللي ملهاش تسجيل مطابق بتستخدم صوت الجهاز فورًا. تقدر تغيّر اختيارك من إعدادات الصوت.'),
       actions: [
         FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('أوافق، استخدم الصوت المصري')),
         TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('استخدم صوت الجهاز')),

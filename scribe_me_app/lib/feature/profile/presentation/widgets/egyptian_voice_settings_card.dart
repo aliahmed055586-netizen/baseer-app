@@ -100,7 +100,11 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
           Text('صوت المساعد', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: AppSpacing.xs),
           const Text('صوت التنقّل مسجّل جوّه التطبيق. صوت القراءة ووصف الصور بيتولّد حسب الكلام.'),
-          if (!_player.hasProxy)
+          Semantics(liveRegion: true, child: Text(
+            !_player.enabled ? 'القراءة: صوت الجهاز' : _player.allowDeviceFallback
+                ? 'القراءة: مصري مع بديل الجهاز' : 'القراءة: مصري فقط',
+            style: Theme.of(context).textTheme.titleMedium)),
+          if (!_player.hasProxy && _player.enabled)
             const Text('الخدمة مش متصلة. هنحاول نتصل عند التجربة.'),
             AccessibleSwitchTile(
               title: 'الصوت المصري السحابي',
@@ -111,8 +115,8 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
             ),
           if (_player.enabled) ...[
             AccessibleSwitchTile(
-              title: 'صوت الجهاز عند تعذر الصوت المصري',
-              subtitle: 'لو مقفول، هننبّهك بدل ما نكمّل القراءة بصوت مختلف. تنبيهات الخطر الفورية مستثناة.',
+              title: 'السماح بصوت الجهاز كبديل',
+              subtitle: 'مقفول افتراضيًا لتثبيت الصوت المصري. تنبيهات الخطر العاجلة مستثناة.',
               value: _player.allowDeviceFallback,
               onChanged: (value) async {
                 setState(() => _player.allowDeviceFallback = value);

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/config/app_config.dart';
+import '../../../../core/widgets/room_demo.dart';
 import '../../../../core/di/injector.dart';
 import '../../../../core/models/document_models.dart';
 import '../../../../core/services/analytics_service.dart';
@@ -124,6 +125,10 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: AppSpacing.md),
             if (AppConfig.localMedia) ...[
               _actions(),
+              if (AppConfig.plusPreview) ...[
+                const SizedBox(height: 12),
+                const RoomDemoButton(),
+              ],
               if (AppConfig.accounts) ...[
                 const SizedBox(height: 12),
                 if (widget.assistant != null) PhoneAssistantCard(widget.assistant!),

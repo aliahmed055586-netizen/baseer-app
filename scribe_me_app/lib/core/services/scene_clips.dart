@@ -39,7 +39,8 @@ class SceneClips {
   static String _key(String text) => text.trim()
       .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
       .replaceAll(RegExp('[أإآ]'), 'ا').replaceAll('ة', 'ه')
-      .replaceAll(RegExp(r'\s+'), ' ').replaceFirst(RegExp(r'\.$'), '');
+      .replaceAll('،', ' ').replaceAll(',', ' ')
+      .replaceAll(RegExp(r'\s+'), ' ').replaceFirst(RegExp(r'[.!]$'), '').trim();
 
   static final _direct = <String,String>{
     for (final entry in messages.entries) _key(entry.key): entry.value,
@@ -56,12 +57,13 @@ class SceneClips {
     final key = _key(text);
     final exact = _direct[key];
     if (exact != null) return 'assets/audio/scene_$exact.mp3';
-    final phrase = key.replaceFirst(RegExp(r'^(?:فيه |ظاهر في الصوره: )'), '');
+    final phrase = key.replaceFirst(RegExp(r'^(?:فيه |في |ظاهر في الصوره: )'), '')
+        .replaceFirst(RegExp(r'^علي '), 'على ').replaceAll(' علي يمينك', ' على يمينك').replaceAll(' علي شمالك', ' على شمالك');
     for (final side in _sides.entries) {
       final label = side.key;
       String? noun;
       if (phrase.startsWith('$label ')) {
-        noun = phrase.substring(label.length + 1).replaceFirst(RegExp(r'^فيه '), '');
+        noun = phrase.substring(label.length + 1).replaceFirst(RegExp(r'^فيه? '), '');
       } else if (phrase.endsWith(' $label')) {
         noun = phrase.substring(0, phrase.length - label.length - 1);
       }

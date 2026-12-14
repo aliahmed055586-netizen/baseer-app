@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/config/app_config.dart';
+import '../../../../core/widgets/room_demo.dart';
 import '../../../../core/di/injector.dart';
 import '../../../../core/services/analytics_service.dart';
 import '../../../../core/storage/secure_storage_service.dart';
@@ -124,6 +125,7 @@ class _LoginViewState extends State<_LoginView> {
                     color: AppColors.textHiOf(context),
                   ),
                 ),
+                if (AppConfig.plusPreview) const RoomDemoButton(),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
                   'login_continue'.tr(),

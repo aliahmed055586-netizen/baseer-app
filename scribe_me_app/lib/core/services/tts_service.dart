@@ -267,6 +267,22 @@ class TtsService {
     bool Function()? valid,
     bool localOnly = false,
     bool liveScene = false,
+  }) => _speak(text, localeCode: localeCode, valid: valid,
+      localOnly: localOnly, liveScene: liveScene);
+
+  // Demo audio goes through the same interruption & echo guard, but never
+  // submits anything to a provider or silently synthesizes a replacement.
+  Future<bool> playExample(String text, bool Function() valid) =>
+      _speak(text, localeCode: 'ar', valid: valid, liveScene: true,
+          localOnly: true, clipsOnly: true);
+
+  Future<bool> _speak(
+    String text, {
+    String? localeCode,
+    bool Function()? valid,
+    bool localOnly = false,
+    bool liveScene = false,
+    bool clipsOnly = false,
   }) async {
     if (_muted || text.trim().isEmpty || valid?.call() == false) return false;
     final id = ++_stopGeneration;
@@ -305,6 +321,7 @@ class TtsService {
           break;
         }
       }
+      if (clipsOnly) return false;
       final useCloud = arabic && !localOnly && neural != null && neural.enabled;
       final chunks = EgyptianSpeechChunker.split(text, maxLength: liveScene && useCloud ? 110 : EgyptianSpeechChunker.maxChunkLength);
       var first = 0;
