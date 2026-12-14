@@ -239,8 +239,10 @@ class SettingsScreen extends StatelessWidget {
                           ),
                           const Divider(),
                           AccessibleSwitchTile(
-                            title: 'global_voice'.tr(),
-                            subtitle: 'global_voice_desc'.tr(),
+                            title: 'الاستماع التلقائي للميكروفون',
+                            subtitle: prefs.globalVoice
+                                ? 'أندرويد ممكن يعيد فتح الميكروفون بعد السكوت. اقفل الخيار لو الفتح بيتكرر.'
+                                : 'ضغطة لكل أمر: اضغط الميكروفون واتكلم. هيقف بعد الأمر من غير إعادة فتح.',
                             value: prefs.globalVoice,
                             onChanged: (value) async {
                               await prefs.setGlobalVoice(value);

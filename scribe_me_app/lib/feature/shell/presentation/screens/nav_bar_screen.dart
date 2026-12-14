@@ -113,7 +113,7 @@ class _NavBarScreenState extends State<NavBarScreen>
       content: const Text('صوت التنقّل مسجّل على الجهاز. الصوت المصري للردود المتغيّرة مختلف، وبيبعت النص المنطوق بما فيه محتوى الملفات لخدمة الصوت عبر الإنترنت، وبيستهلك من باقتك. لو الخدمة وقفت هننبّهك بتسجيل مصري بدل تغيير الصوت. تنبيهات الخطر العاجلة اللي ملهاش تسجيل مطابق بتستخدم صوت الجهاز فورًا. تقدر تغيّر اختيارك من إعدادات الصوت.'),
       actions: [
         FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('أوافق، استخدم الصوت المصري')),
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('استخدم صوت الجهاز')),
+        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('صوت الجهاز • أسرع من غير انتظار السحابة')),
       ],
     )));
     if (!mounted) return;
@@ -187,6 +187,9 @@ class _NavBarScreenState extends State<NavBarScreen>
     await controller.setScreen(_index);
     if (!mounted) return;
     await _chooseSpeech();
+    if (mounted && !getIt<AzureTtsPlayer>().enabled) {
+      unawaited(getIt<TtsService>().init());
+    }
     if (!mounted || _background) return;
     if (controller.enabled && !await getIt<PermissionService>().ensureMicrophone()) {
       if (mounted && !_background) _micHelp();
@@ -406,7 +409,7 @@ class _NavBarScreenState extends State<NavBarScreen>
       if (!mounted || _background) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         duration: Duration(seconds: 3),
-        content: Text('لما علامة الميكروفون تفتح، قول: يا بصير، افتح الكاميرا.'),
+        content: Text('الاستماع التلقائي شغّال. اضغط الميكروفون مرة لإيقافه.'),
       ));
     } finally {
       _switchingMic = false;
@@ -425,7 +428,7 @@ class _NavBarScreenState extends State<NavBarScreen>
       }
       if (!mounted || _background) return;
       await controller.toggle();
-      if (mounted && controller.enabled && !controller.started) _micHelp();
+      if (mounted && !controller.started && getIt<SpeechService>().lastError != null) _micHelp();
       await getIt<PrefsService>().setGlobalVoice(controller.enabled);
     } finally {
       _switchingMic = false;
@@ -547,11 +550,11 @@ class _NavBarScreenState extends State<NavBarScreen>
               excludeSemantics: true,
               toggled: active,
               label: 'mic_toggle'.tr(),
-              hint: 'اضغط مطوّلًا لإعادة تشغيل الميكروفون',
+              hint: 'ضغطة لأمر واحد أو للإيقاف. ضغطة مطوّلة للاستماع التلقائي',
               onLongPress: _retryMic,
               onTap: _toggleListening,
               child: IconButton.filledTonal(
-                tooltip: 'ضغطة للتبديل، وضغطة مطوّلة لإعادة الاستماع',
+                tooltip: 'ضغطة لأمر واحد أو للإيقاف، وضغطة مطوّلة للاستماع التلقائي',
                 onLongPress: _retryMic,
                 iconSize: 28,
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),

@@ -6,7 +6,7 @@ class AppConfig {
   AppConfig._();
 
   // ------------------------------------------------------------------ identity
-  static const previewTitle = 'Baseer  •  1.4.0';
+  static const previewTitle = 'Baseer  •  1.4.1';
   static const plusPreview = bool.fromEnvironment('BASEER_PLUS');
   static const String appName = 'Baseer';
   static const String packageId = 'com.scribe_me.app';

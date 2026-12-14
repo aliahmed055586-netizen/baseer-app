@@ -51,6 +51,49 @@ class _SlowSpeech extends AzureTtsPlayer {
 }
 
 void main() {
+  testWidgets('single command never auto-reopens on silence, errors or timeout', (tester) async {
+    final engine = _Android();
+    final service = SpeechService(recognizer: engine);
+    await service.listenOnce();
+    engine.status('notListening');
+    engine.status('done');
+    await tester.pump(const Duration(seconds: 5));
+    expect(engine.opens, 1);
+    expect(service.keepAlive, isFalse);
+    await service.listenOnce();
+    engine.error(SpeechRecognitionError('error_no_match', true));
+    await tester.pump(const Duration(seconds: 5));
+    expect(engine.opens, 2);
+    await service.listenOnce();
+    await tester.pump(const Duration(seconds: 15));
+    expect(service.isListening, isFalse);
+    expect(engine.opens, 3);
+    await service.dispose();
+  });
+
+  testWidgets('a healthy automatic session is not recycled after 25 seconds', (tester) async {
+    final engine = _Android();
+    final service = SpeechService(recognizer: engine);
+    await service.listen();
+    await tester.pump(const Duration(seconds: 45));
+    expect(service.isListening, isTrue);
+    expect(engine.opens, 1);
+    await service.dispose();
+  });
+
+  testWidgets('stopping in a reconnect gap cancels the pending restart', (tester) async {
+    final engine = _Android();
+    final service = SpeechService(recognizer: engine);
+    final controller = GlobalVoiceController(stt: service, voice: VoiceUiService());
+    await controller.start();
+    engine.status('done');
+    await controller.toggle();
+    await tester.pump(const Duration(seconds: 5));
+    expect(engine.opens, 1);
+    expect(controller.enabled, isFalse);
+    await service.dispose();
+  });
+
   testWidgets('Android silence and network errors recover, denial does not', (tester) async {
     final engine = _Android();
     final service = SpeechService(recognizer: engine);

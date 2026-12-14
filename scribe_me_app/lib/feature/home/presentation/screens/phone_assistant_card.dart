@@ -33,7 +33,7 @@ class _PhoneAssistantCardState extends State<PhoneAssistantCard> {
       return;
     }
     if (!assistant.voice.enabled || assistant.voice.conversationActive) {
-      message('شغّل الميكروفون من الشريط فوق واقفل المحادثة المباشرة الأول.');
+      message('فعّل الاستماع التلقائي من الإعدادات أو اضغط مطوّلًا على الميكروفون، واقفل المحادثة المباشرة الأول.');
       return;
     }
     setState(() { busy = true; note = ''; });

@@ -50,6 +50,7 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
   }
 
   Future<void> _toggleCloud(bool enabled) async {
+    if (_player.enabled == enabled) return;
     setState(() { _player.enabled = enabled; _feedback = null; });
     final voice = GetIt.instance<VoiceUiService>();
     await Future.wait([
@@ -106,12 +107,21 @@ class _EgyptianVoiceSettingsCardState extends State<EgyptianVoiceSettingsCard> {
             style: Theme.of(context).textTheme.titleMedium)),
           if (!_player.hasProxy && _player.enabled)
             const Text('الخدمة مش متصلة. هنحاول نتصل عند التجربة.'),
-            AccessibleSwitchTile(
-              title: 'الصوت المصري السحابي',
-              subtitle:
-                  'بيبعت النص المنطوق، بما فيه محتوى الملفات، لخدمة الصوت. تنبيهات المشي العاجلة بصوت الجهاز عشان ما تتأخرش.',
-              value: _player.enabled,
-              onChanged: _toggleCloud,
+          const SizedBox(height: 10),
+          _OptionRow<bool>(
+            title: 'مصدر صوت القراءة والوصف',
+            options: const [false, true],
+            selected: _player.enabled,
+            labelOf: (cloud) => cloud ? 'الصوت السحابي' : 'صوت الجهاز',
+            onSelected: _toggleCloud,
+          ),
+          const Text('صوت الجهاز بيتخطّى طلب توليد الصوت للسحابة. اختار صوت عربي محمّل على الجهاز لأقل تأخير. الصوت السحابي المصري بيبعت النص، بما فيه محتوى الملفات، عبر الإنترنت وبيستهلك من الباقة. التسجيلات الجاهزة وتنبيهات الخطر بتشتغل محليًا.'),
+          if (!_player.enabled)
+            OutlinedButton.icon(
+              onPressed: () => GetIt.instance<VoiceUiService>().announce(
+                'دي عيّنة من صوت الجهاز.', force: true),
+              icon: const Icon(Icons.volume_up_rounded),
+              label: const Text('جرّب صوت الجهاز'),
             ),
           if (_player.enabled) ...[
             AccessibleSwitchTile(

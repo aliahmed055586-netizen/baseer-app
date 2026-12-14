@@ -27,7 +27,12 @@ void main() {
   test('cloud consent never opts the user into a device voice', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await PrefsService.create();
+    expect(prefs.globalVoice, isFalse);
     expect(prefs.cloudSpeech, isFalse);
+    await prefs.setCloudSpeech(true);
+    expect((await PrefsService.create()).cloudSpeech, isTrue);
+    await prefs.setCloudSpeech(false);
+    expect((await PrefsService.create()).cloudSpeech, isFalse);
     await prefs.setCloudSpeech(true);
     expect(prefs.allowDeviceFallback, isFalse);
     await prefs.setDeviceFallback(true);

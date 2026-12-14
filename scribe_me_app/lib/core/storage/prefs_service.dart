@@ -140,7 +140,7 @@ class PrefsService {
   Future<void> setVoiceUiGuidance(bool value) => _prefs.setBool(_kVoiceUiGuidance, value);
 
   /// Always-listening voice navigation across the whole app.
-  bool get globalVoice => _prefs.getBool(_kGlobalVoice) ?? true;
+  bool get globalVoice => _prefs.getBool(_kGlobalVoice) ?? false;
   bool get saveData => _prefs.getBool('save_data') ?? false;
   Future<void> setSaveData(bool value) => _prefs.setBool('save_data', value);
   Future<void> setGlobalVoice(bool value) => _prefs.setBool(_kGlobalVoice, value);

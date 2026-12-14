@@ -108,10 +108,12 @@ class GlobalVoiceController {
   String? get lastError => _stt.lastError;
 
   /// Opens the microphone and starts routing phrases. Safe to call repeatedly.
-  Future<void> start() async {
+  Future<void> start() => _start(single: false);
+
+  Future<void> _start({required bool single}) async {
     // Deliberately not gated on the current tab any more: Go Live keeps the same
     // recogniser, so the microphone is open the moment the tab appears.
-    if (!enabled || conversationActive) return;
+    if ((!enabled && !single) || conversationActive) return;
     final generation = ++_generation;
     _stt.onResult = (text, isFinal) {
       if (generation == _generation) _onRecognised(text, isFinal);
@@ -123,7 +125,11 @@ class GlobalVoiceController {
       AppLogger.instance.log('voice', 'global nav unavailable: no recogniser');
       return;
     }
-    await _stt.listen();
+    if (single) {
+      await _stt.listenOnce();
+    } else {
+      await _stt.listen();
+    }
     if (generation != _generation) return;
     _started = _stt.isListening || _stt.keepAlive;
     AppLogger.instance.log('voice', 'global navigation listening (${_stt.localeId})');
@@ -242,17 +248,18 @@ class GlobalVoiceController {
   }
 
   Future<void> toggle() async {
-    if (listening) {
+    if (conversationActive) return;
+    // A reconnect gap is part of an automatic session. A tap must stop it,
+    // not immediately start another recogniser behind the user's back.
+    if (listening || _stt.opening || (enabled && _stt.keepAlive)) {
       enabled = false;
       await stop();
-      await _voice.announce('تم إيقاف الاستماع الدائم', force: true);
       return;
     }
-    if (_stt.keepAlive) await stop();
-    enabled = true;
+    final generation = _generation;
     await _voice.stop();
-    await start();
-    if (!_started) await _voice.announce('مش قادر أشغّل الميكروفون.', force: true);
+    if (generation != _generation || conversationActive) return;
+    await _start(single: !enabled);
   }
 
   /// Called whenever the visible tab changes.

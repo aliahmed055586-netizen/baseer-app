@@ -29,6 +29,12 @@ class SpeechService {
   Timer? _watchdog;
   int _attempt = 0;
   bool _opening = false;
+  bool _single = false;
+  Timer? _finalGrace;
+  final _uptime = Stopwatch();
+  int _shortEnds = 0;
+  bool _heardWords = false;
+  bool get opening => _opening;
   bool _triedGenericArabic = false;
   final failure = ValueNotifier<String?>(null);
   Future<bool>? _starting;
@@ -97,13 +103,18 @@ class SpeechService {
           _listening = false;
           // Android marks even transient network and audio-focus errors permanent.
           final code = error.errorMsg;
+          if (_single) {
+            _keepAlive = false;
+            _finalGrace?.cancel();
+            if (!recoverable(code)) failure.value = code;
+            return;
+          }
           if (code.startsWith('error_language_') && !_triedGenericArabic) {
             _triedGenericArabic = true;
             _localeId = _localeId == 'ar_SA' ? 'ar_EG' : 'ar_SA';
             _scheduleRestart(code);
           } else if (recoverable(code) || (!error.permanent &&
               !code.startsWith('error_language_') && code != 'error_permission')) {
-            _restart?.cancel();
             _scheduleRestart(code);
           } else {
             _keepAlive = false;
@@ -118,11 +129,24 @@ class SpeechService {
             _opening = false;
             _listening = true;
             _lastError = null;
-            _armWatchdog(_attempt);
+            _watchdog?.cancel();
+            _restart?.cancel();
+            _uptime..reset()..start();
+            if (_single) {
+              _watchdog = Timer(const Duration(seconds: 12), () => unawaited(cancel()));
+            }
           } else if (status == 'done' || status == 'notListening') {
             _watchdog?.cancel();
             _opening = false;
             _listening = false;
+            if (_single) {
+              // Some devices emit notListening before their final transcript.
+              // Leave that callback connected briefly, but never reopen the mic.
+              _finalGrace ??= Timer(const Duration(milliseconds: 1400), () {
+                _keepAlive = false;
+              });
+              return;
+            }
             // Android's recogniser ends its session on the first pause; without a
             // restart, "always listening" would last one sentence.
             _scheduleRestart(status);
@@ -130,6 +154,7 @@ class SpeechService {
         },
       );
       if (!_available) {
+        _lastError = 'recognizer_unavailable';
         AppLogger.instance.log('stt', 'recogniser unavailable on this device');
         return false;
       }
@@ -151,7 +176,14 @@ class SpeechService {
   /// Rate-limited: a recogniser that fails instantly (no mic permission, no
   /// language pack) would otherwise restart hundreds of times a minute.
   void _scheduleRestart(String reason) {
-    if (!_keepAlive || _restart?.isActive == true) return;
+    if (!_keepAlive || _single) return;
+    if (_restart?.isActive == true) {
+      // An error may follow the end-of-session event. Update the retry delay
+      // but keep it a single attempt in the rate limit.
+      if (!reason.startsWith('error_') || _restarts >= maxRestartsPerMinute) return;
+      _restart?.cancel();
+      if (_restarts > 0) _restarts--;
+    }
     final now = DateTime.now();
     if (_restartWindow == null ||
         now.difference(_restartWindow!) > const Duration(minutes: 1)) {
@@ -164,18 +196,26 @@ class SpeechService {
         'restart cap reached ($reason) — cooling down',
       );
       _restart = Timer(const Duration(minutes: 1) - now.difference(_restartWindow!) + restartDelay, () {
-        if (_keepAlive && !_listening) unawaited(listen());
+        if (_keepAlive && !_listening && !_single) unawaited(listen());
       });
       return;
     }
+    // A busy engine may emit error, notListening and done back-to-back.
+    // Count the attempt only once, not every notification from that attempt.
+    if (_uptime.isRunning) {
+      _uptime.stop();
+      _shortEnds = !_heardWords && _uptime.elapsedMilliseconds < 1500
+          ? (_shortEnds + 1).clamp(0, 5).toInt() : 0;
+    }
     _restarts++;
     AppLogger.instance.log('stt', 'restart $_restarts after $reason');
+    final minimum = _shortEnds < 2 ? restartDelay : Duration(seconds: 1 << (_shortEnds - 2));
     final delay = reason == 'error_too_many_requests'
         ? const Duration(seconds: 15)
         : reason.startsWith('error_network') || reason.startsWith('error_server')
           ? const Duration(seconds: 3) : restartDelay;
-    _restart = Timer(delay, () {
-      if (_keepAlive && !_listening) unawaited(listen());
+    _restart = Timer(delay > minimum ? delay : minimum, () {
+      if (_keepAlive && !_listening && !_single) unawaited(listen());
     });
   }
 
@@ -221,7 +261,8 @@ class SpeechService {
 
   void _armWatchdog(int attempt) {
     _watchdog?.cancel();
-    _watchdog = Timer(Duration(seconds: _opening ? 3 : 25), () async {
+    // Do not cancel a healthy recogniser simply because the room is quiet.
+    _watchdog = Timer(const Duration(seconds: 3), () async {
       if (!_keepAlive || attempt != _attempt) return;
       // A rejected listen() can complete normally with no status callback.
       _attempt++;
@@ -230,20 +271,36 @@ class SpeechService {
       try {
         await _speech.cancel().timeout(const Duration(seconds: 1));
       } on Object { /* still reopen after a missing platform response */ }
-      if (attempt + 1 == _attempt) _scheduleRestart('watchdog');
+      if (attempt + 1 != _attempt) return;
+      if (_single) {
+        _keepAlive = false;
+        failure.value = 'start_timeout';
+      } else {
+        _scheduleRestart('watchdog');
+      }
     });
   }
 
-  Future<void> listen({Duration? forDuration, Duration? pauseFor}) async {
+  Future<void> listenOnce() => _open(single: true);
+
+  Future<void> listen({Duration? forDuration, Duration? pauseFor}) =>
+      _open(single: false, forDuration: forDuration, pauseFor: pauseFor);
+
+  Future<void> _open({required bool single, Duration? forDuration, Duration? pauseFor}) async {
     final session = _session;
     if (!_initialized) await init();
     if (!_available || _listening || _opening || session != _session) return;
     _restart?.cancel();
+    _finalGrace?.cancel();
+    _finalGrace = null;
+    _single = single;
+    _heardWords = false;
     if (!_keepAlive) {
       failure.value = null;
       _triedGenericArabic = false;
       _restartWindow = null;
       _restarts = 0;
+      _shortEnds = 0;
     }
     _pause = pauseFor ?? (_keepAlive ? _pause : null);
     _keepAlive = true;
@@ -254,10 +311,11 @@ class SpeechService {
       await _speech.listen(
         onResult: (SpeechRecognitionResult result) {
           if (session != _session || attempt != _attempt || !_keepAlive) return;
-          if (_listening) _armWatchdog(attempt);
           _results++;
           final text = result.recognizedWords;
+          if (_single && result.finalResult) unawaited(cancel());
           if (text.trim().isNotEmpty) {
+            _heardWords = true;
             onResult?.call(text, result.finalResult);
           }
         },
@@ -283,7 +341,12 @@ class SpeechService {
       _listening = false;
       _lastError = '$e';
       AppLogger.instance.log('stt', 'listen failed: $e');
-      if (session == _session) _scheduleRestart('listen failed');
+      if (_single) {
+        _keepAlive = false;
+        failure.value = 'listen_failed';
+      } else if (session == _session) {
+        _scheduleRestart('listen failed');
+      }
     }
   }
 
@@ -293,6 +356,7 @@ class SpeechService {
   /// the auto-restart a moment later.
   Future<void> stop() async {
     _session++;
+    _finalGrace?.cancel();
     _attempt++;
     _watchdog?.cancel();
     _opening = false;
@@ -310,6 +374,7 @@ class SpeechService {
   /// Drop the current utterance without acting on it.
   Future<void> cancel() async {
     _session++;
+    _finalGrace?.cancel();
     _attempt++;
     _watchdog?.cancel();
     _opening = false;
