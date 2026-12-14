@@ -173,7 +173,7 @@ class VisionService {
   static const String quickPromptAr =
       'أنت عين شخص كفيف مصري. بالعامية المصرية صف أهم عائق أو شخص أو شيء ظاهر بجملة قصيرة فقط. '
       'لو الجهة واضحة اكتب الجهة (قدامك أو على يمينك أو على شمالك) ثم اسم الشيء بلا مقدمات. '
-      'احتفظ بأي تفاصيل خطر مهمة. لو مش واضح قول الصورة مش واضحة. لا تقدّر مسافات أو تؤكد الأمان أو تأمر بالحركة.';
+      'احتفظ بأي تفاصيل خطر مهمة. لو مش قادر تحدد الشيء، صف تفصيلة ظاهرة مؤكدة بدون تخمين. لو مفيش أي تفصيلة واضحة اكتب UNKNOWN فقط. لا تقدّر مسافات أو تؤكد الأمان أو تأمر بالحركة.';
 
   static const String geminiWalkingPromptAr =
       'أنت مرشد حركة وأمان لشخص كفيف مصري. صف العوائق الظاهرة فقط، خصوصا أي سلمة أو درج والأبواب والحفر. '
@@ -389,6 +389,17 @@ class VisionService {
       'objects, hazards, doorways, or people visible in the image concisely in '
       'natural Arabic (1-2 sentences maximum).';
 
+  // Match only a complete non-answer. A qualifier before a real description
+  // or a warning must never erase the rest of the message.
+  static bool noSceneDetails(String? text) {
+    final line = (text ?? '').toLowerCase()
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0640.!،\s]'), '')
+        .replaceAll('ة', 'ه');
+    return const {'', 'unknown', 'الصوره مش واضحه', 'الصوره غير واضحه',
+      'مش واضح', 'مش واضحه', 'imageunclear', 'theimageisunclear'}
+        .any((value) => line == value.replaceAll(' ', ''));
+  }
+
   Future<VisionDescription> describe(
     Uint8List jpeg, {
     required bool arabic,
@@ -422,6 +433,10 @@ class VisionService {
                   cancelToken: cancelToken);
           if (text == null || cancelled()) continue;
           final (proximity, spoken) = parseProximity(text);
+          if (noSceneDetails(spoken) && proximity == ProximityLevel.none) {
+            if (!walking && auto && !cancelled()) return localLabels(jpeg, arabic: arabic);
+            continue;
+          }
           if (spoken.isEmpty || unsafeDirection.hasMatch(spoken)) continue;
           if (walking && !RegExp(r'\[PROXIMITY:\s*(CLOSE|NEAR|NONE)\]',
               caseSensitive: false).hasMatch(text)) continue;
@@ -701,7 +716,18 @@ class VisionService {
     return null;
   }
 
-  Future<VisionDescription> localLabels(
+  // The normal remote failure path and the slow-response timer can converge
+  // on the same frame. Share that work, never reuse it for a different frame.
+  final _labelJobs = <(Uint8List, bool), Future<VisionDescription>>{};
+  Future<VisionDescription> localLabels(Uint8List jpeg, {required bool arabic}) {
+    final key = (jpeg, arabic);
+    return _labelJobs[key] ??= _labelFrame(jpeg, arabic: arabic)
+        .timeout(const Duration(seconds: 3), onTimeout: () =>
+          const VisionDescription(source: VisionSource.unavailable, note: 'labels_timeout'))
+        .whenComplete(() { _labelJobs.remove(key); });
+  }
+
+  Future<VisionDescription> _labelFrame(
     Uint8List jpeg, {
     required bool arabic,
   }) async {
@@ -715,7 +741,7 @@ class VisionService {
     File? temp;
     try {
       final dir = await getTemporaryDirectory();
-      temp = File('${dir.path}/vision_${DateTime.now().millisecondsSinceEpoch}.jpg');
+      temp = File('${dir.path}/vision_${DateTime.now().microsecondsSinceEpoch}.jpg');
       await temp.writeAsBytes(jpeg, flush: true);
       final labels = await labeler.processImage(InputImage.fromFilePath(temp.path));
       final names = labels
@@ -829,6 +855,16 @@ class VisionService {
   /// produces, mapped to Arabic. Unmapped labels are skipped rather than spoken
   /// as English words inside an Arabic sentence.
   static const Map<String, String> _arLabels = {
+    'room': 'غرفة', 'living room': 'غرفة معيشة', 'classroom': 'فصل',
+    'office': 'مكتب', 'house': 'منزل', 'whiteboard': 'سبورة',
+    'blackboard': 'سبورة', 'board': 'لوح', 'poster': 'ملصق',
+    'text': 'كتابة', 'document': 'مستند', 'notebook': 'دفتر',
+    'bookshelf': 'رف كتب', 'pen': 'قلم', 'pencil': 'قلم رصاص',
+    'mobile device': 'جهاز محمول', 'smartphone': 'موبايل',
+    'computer keyboard': 'لوحة مفاتيح', 'computer monitor': 'شاشة',
+    'electronic device': 'جهاز إلكتروني', 'electronics': 'إلكترونيات',
+    'display device': 'شاشة', 'tablet computer': 'تابلت', 'light fixture': 'مصباح',
+    'indoor': 'مكان داخلي', 'sky': 'سماء', 'grass': 'عشب', 'cloud': 'سحاب',
     'chair': 'كرسي', 'table': 'طاولة', 'desk': 'مكتب', 'door': 'باب',
     'window': 'نافذة', 'wall': 'جدار', 'floor': 'أرضية', 'ceiling': 'سقف',
     'furniture': 'أثاث', 'couch': 'أريكة', 'sofa': 'أريكة', 'bed': 'سرير',

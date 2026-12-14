@@ -296,6 +296,11 @@ class _LiveAssistViewState extends State<_LiveAssistView> {
             ),
             if (state.isLive && !state.walkingMode) ...[
               const SizedBox(height:AppSpacing.sm),
+              if (!state.narrationPaused && state.searchTarget.isEmpty &&
+                  const {'live_assist_vision_nothing', 'vision_no_labels'}.contains(state.notice))
+                OutlinedButton.icon(
+                  onPressed: context.read<LiveAssistCubit>().retryDescription,
+                  icon: const Icon(Icons.refresh_rounded), label: Text('vision_retry_now'.tr())),
               if(state.beats.isNotEmpty && state.beats.last.source == 'find' && state.narrationPaused)
                 Text('find_resume'.tr()),
               SizedBox(width:double.infinity,child:OutlinedButton.icon(

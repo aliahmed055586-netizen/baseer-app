@@ -337,6 +337,17 @@ class _LiveCameraViewState extends State<LiveCameraView>
     if (_capturing) return null;
     _capturing = true;
     try {
+      return await _captureAndDelete(controller).timeout(const Duration(milliseconds: 1900));
+    } on Object catch (e) {
+      AppLogger.instance.log('camera', 'takePicture failed: $e');
+      return null;
+    } finally {
+      _capturing = false;
+    }
+  }
+
+  // Even a late native result must have its temporary file removed.
+  Future<Uint8List> _captureAndDelete(CameraController controller) async {
       final file = await controller.takePicture();
       final Uint8List bytes;
       try {
@@ -353,12 +364,6 @@ class _LiveCameraViewState extends State<LiveCameraView>
         'frame captured (${bytes.length} bytes)',
       );
       return bytes;
-    } on Object catch (e) {
-      AppLogger.instance.log('camera', 'takePicture failed: $e');
-      return null;
-    } finally {
-      _capturing = false;
-    }
   }
 
   @override

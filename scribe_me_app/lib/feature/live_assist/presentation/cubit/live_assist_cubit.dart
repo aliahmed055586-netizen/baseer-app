@@ -228,7 +228,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   @visibleForTesting
   void say(String text, {String? locale}) => _say(text, locale: locale);
 
-  void _say(String text, {String? locale, bool priority = false, bool Function()? valid, SceneUpdate? update}) {
+  void _say(String text, {String? locale, bool priority = false, bool statusOnly = false, bool Function()? valid, SceneUpdate? update}) {
     if (_closing || isClosed) return;
     final code = locale ?? _voiceLocale;
     final generation = _speechGeneration;
@@ -240,12 +240,13 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
         AppLogger.instance.log('live', 'queued utterance dropped (superseded)');
         return;
       }
+      _statusSpeech = statusOnly;
       _markSpeaking(true, visual: valid != null);
       var spoken = false;
       try {
         spoken = await _tts.speakWhileCurrent(text, localeCode: code,
             valid: () => generation == _speechGeneration && (valid?.call() ?? true),
-            liveScene: true, localOnly: priority && update != null);
+            liveScene: true, localOnly: statusOnly || (priority && update != null));
       } finally {
         if (update != null) _memory.complete(update, spoken);
         if (generation == _speechGeneration) _markSpeaking(false);
@@ -330,8 +331,10 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   bool get isSpeaking => _speaking;
   int get bargeInCount => _stt.interruptionCount;
 
+  bool _statusSpeech = false;
   bool _visualSpeech = false;
   void _markSpeaking(bool value, {bool visual = false}) {
+    if (!value) _statusSpeech = false;
     _visualSpeech = value && visual;
     _speaking = value;
     if (!value) _speechEndedAt = DateTime.now();
@@ -790,7 +793,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       'mic_off': 'قفلت الميكروفون.',
       'ended': 'خلصت الجلسة.',
       'language_set': 'شغلتلك الصوت العربي.',
-      'vision_unavailable': 'الصورة مش واضحة.',
+      'vision_unavailable': 'تعذّر تحليل المشهد دلوقتي.',
       'walking_unavailable': 'تنبيهات المشي مش متاحة.',
       'walking_on': 'شغلتلك وضع المشي. ما تعتمدش على التنبيهات لوحدها.',
       'walking_off': 'وقفت وضع المشي',
@@ -954,6 +957,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   Future<void> _beginSession({bool screenShare = false, bool walking = false}) async {
     if (_closing || isClosed || state.isLive || state.stage == LiveStage.preparing ||
         state.stage == LiveStage.ending) return;
+    _lastMissCue.clear();
     _obscured=false;
     final session = ++_session;
     _invalidateVision();
@@ -1088,6 +1092,8 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     _miss('camera_unavailable');
   }
 
+  final _lastMissCue = <String, int>{};
+
   void _miss(String key) {
     if (_search != null) {
       _dropSearch();
@@ -1104,8 +1110,15 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       unawaited(_tts.stop());
     }
     emit(state.copyWith(notice: key, beats: const []));
+    // Moving the phone resets scene memory, but must not restart a nagging
+    // status loop. Keep notices visible and leave actual hazard cues untouched.
+    final now = _clock.elapsedMilliseconds;
+    if (now - (_lastMissCue[key] ?? -30000) < 20000) return;
+    _lastMissCue[key] = now;
     _say(key=='scene_obscured'
         ? (_voiceLocale.startsWith('ar')?'الصورة مش واضحة.':'Image unclear. Check the lighting and lens.')
+        : key == 'vision_no_labels'
+        ? (_voiceLocale.startsWith('ar') ? 'مش قادر أحدد حاجة. ثبّت الكاميرا لحظة.' : 'No object identified. Hold the camera steady.')
         : key == 'walk_late'
         ? (_voiceLocale.startsWith('ar') ? 'الاتصال بطيء. مفيش تنبيه حديث.' : 'Slow connection. No fresh alert.')
         : key == 'camera_unavailable'
@@ -1113,7 +1126,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
         : key == 'walking_unavailable'
             ? _spoken('walking_unavailable', _voiceLocale)
             : _spoken('vision_unavailable', _voiceLocale),
-        priority: true, valid: () => _visionMisses > 0 && state.isLive);
+        priority: true, statusOnly: true, valid: () => _visionMisses > 0 && state.isLive && state.notice == key);
   }
 
   void _startVisionLoop() {
@@ -1127,6 +1140,38 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       if (!_frames.isAttached && timer.tick * _visionInterval.inMilliseconds < 4500) return;
       unawaited(_analyseFrame());
     });
+  }
+
+  // Only general AUTO descriptions may use ML Kit. If it finds nothing,
+  // continue waiting for the original request within the same freshness limit.
+  Future<VisionDescription> _withLocalBackup(Future<VisionDescription> request,
+      Uint8List jpeg, bool arabic, CancelToken token, bool Function() current) async {
+    final local = Completer<VisionDescription>();
+    final timer = Timer(const Duration(milliseconds: 1700), () async {
+      if (token.isCancelled || !current()) return;
+      try {
+        final result = await _vision.localLabels(jpeg, arabic: arabic);
+        if (result.source == VisionSource.onDevice && result.hasText &&
+            !VisionService.noSceneDetails(result.text) && current() && !token.isCancelled) {
+          local.complete(result);
+        }
+      } on Object { /* keep the cloud request alive */ }
+    });
+    try {
+      return await Future.any([request, local.future]);
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  Future<void> retryDescription() async {
+    if (!state.isLive || state.walkingMode || !_tabVisible() || _closing ||
+        state.narrationPaused || _search != null || !_frames.isAttached || _obscured) return;
+    await cancelSpeech(reason: 'manual refresh');
+    if (isClosed || _closing || !state.isLive || !_tabVisible() || state.narrationPaused || state.walkingMode) return;
+    emit(state.copyWith(clearNotice: true, beats: const []));
+    _lastCapture = -5000;
+    _startVisionLoop();
   }
 
   /// One round trip at a time. Age includes capture, upload and the speech
@@ -1144,7 +1189,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     final preference=_vision.preference;
     // Let a general description reach the speaker before replacing its scene.
     // Alerts keep sampling even during playback.
-    if (!walking && _visualSpeech) return;
+    if (!walking && _visualSpeech && !_statusSpeech) return;
     if (walking && !_vision.hasSceneProvider) {
       emit(state.copyWith(walkingMode: false));
       _miss('walking_unavailable');
@@ -1174,7 +1219,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
         await _searchFrame(search,jpeg,token,age,current);
         return;
       }
-      // Reserve time for device labels if a cloud request stalls in auto mode.
+      // A stalled provider must not use up the entire frame lifetime.
       final canFallback = !walking && _vision.hasSceneProvider &&
           _vision.preference == VisionProviderPreference.auto;
       final budget = limit - age.elapsed;
@@ -1183,19 +1228,25 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
           concise: !walking && state.descriptionMode == DescriptionMode.concise,
           prepared:_frames.usesPreview, cancelToken: token);
       final result = await (canFallback
-          ? request.timeout(budget - const Duration(seconds: 1), onTimeout: () {
-              token.cancel('local fallback');
-              if (!current() || _vision.preference != VisionProviderPreference.auto) {
-                return const VisionDescription(source: VisionSource.unavailable);
-              }
-              return _vision.localLabels(jpeg, arabic: arabic);
-            })
+          ? _withLocalBackup(request, jpeg, arabic, token, current)
           : request).timeout(budget);
       if (!current()) return;
+      if (result.proximity == ProximityLevel.none && result.hasText &&
+          VisionService.noSceneDetails(result.text)) {
+        _miss('vision_no_labels');
+        return;
+      }
       if (!result.hasText || result.source == VisionSource.unavailable ||
           (walking && result.source != VisionSource.remote) || age.elapsed >= limit) {
-        _miss(walking && (token.isCancelled || age.elapsed >= limit) ? 'walk_late' : 'live_assist_vision_nothing');
+        _miss(walking && (token.isCancelled || age.elapsed >= limit) ? 'walk_late'
+            : result.note == 'nothing_recognised' ? 'vision_no_labels' : 'live_assist_vision_nothing');
         return;
+      }
+      if (_statusSpeech) {
+        _speechGeneration++;
+        _speech = Future.value();
+        _markSpeaking(false);
+        unawaited(_tts.stop());
       }
       _visionMisses = 0;
       final urgent = _soundsUrgent(result.text!) || result.proximity != ProximityLevel.none;

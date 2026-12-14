@@ -96,6 +96,14 @@ class _SearchVision extends VisionService {
   }
 }
 
+class _BackupVision extends _SlowVision {
+  @override
+  bool get hasSceneProvider => true;
+  @override
+  Future<VisionDescription> localLabels(Uint8List jpeg, {required bool arabic}) async =>
+      const VisionDescription(source: VisionSource.onDevice, text: 'ظاهر في الصورة: كرسي.');
+}
+
 class _SlowVision extends VisionService {
   final received = Completer<Uint8List>();
   final response = Completer<VisionDescription>();
@@ -232,6 +240,51 @@ void main() {
       expect(mode.state.active, isFalse);
       expect(mode.unlock(AppConfig.devConsolePin), isFalse);
     }
+  });
+
+  test('preview flicker does not restart the unclear audio loop', () async {
+    final cubit = buildCubit(const _GrantingPermissions());
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    for (var i = 0; i < 3; i++) {
+      cubit.sceneEvent(SceneEvent.obscured);
+      await Future<void>.delayed(Duration.zero);
+      cubit.sceneEvent(SceneEvent.restored);
+    }
+    expect(tts.arabic.where((line) => line.contains('الصورة مش واضحة')).length, lessThanOrEqualTo(1));
+    expect(cubit.state.notice, isNull);
+  });
+
+  test('automatic description can recover locally before a stalled remote reply', () async {
+    final frames = FrameGrabber();
+    final vision = _BackupVision();
+    final cubit = buildCubit(const _GrantingPermissions(), frames: frames, vision: vision);
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    frames.attach(() async => Uint8List.fromList([1, 2, 3]));
+    final response = cubit.stream.firstWhere((s) => s.beats.isNotEmpty);
+    cubit.cameraReady();
+    final result = await response.timeout(const Duration(seconds: 4));
+    expect(result.beats.last.source, 'onDevice');
+    vision.response.complete(const VisionDescription(source: VisionSource.remote, text: 'late'));
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.beats.last.text, contains('كرسي'));
+  });
+
+  test('generic unclear reply is not treated as a successful description', () async {
+    final frames = FrameGrabber();
+    final vision = _SlowVision();
+    final cubit = buildCubit(const _GrantingPermissions(), frames: frames, vision: vision);
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    frames.attach(() async => Uint8List.fromList([1,2,3]));
+    cubit.cameraReady();
+    await vision.received.future;
+    vision.response.complete(const VisionDescription(source: VisionSource.remote, text: 'الصورة مش واضحة.'));
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.notice, 'vision_no_labels');
+    expect(cubit.state.beats, isEmpty);
+    expect(tts.arabic, isNot(contains('الصورة مش واضحة.')));
   });
 
   test('lost camera produces only an unavailable notice', () async {
