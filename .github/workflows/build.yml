@@ -3,6 +3,7 @@ name: Build & Test
 on:
   push:
     branches: [main, "arena/**"]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -10,6 +11,7 @@ on:
 jobs:
   flutter:
     name: Flutter tests + APK
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +49,7 @@ jobs:
           if [ "$status" -ne 0 ]; then
             grep -B40 "\[E\]" /tmp/testout.txt | grep -E "Expected:|Actual:|Which:|\[E\]|Error|Exception|error:" | tail -80 | while IFS= read -r line; do echo "::error::$line"; done || true
           fi
+          grep -E "All tests passed|Some tests failed" /tmp/testout.txt | tail -1 | while IFS= read -r line; do echo "::notice::$line"; done || true
           exit $status
 
       - name: Build debug APK
@@ -71,6 +74,7 @@ jobs:
 
   tts-proxy:
     name: TTS proxy tests
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,3 +86,39 @@ jobs:
       - name: Test proxy (stdlib only, Edge tier faked)
         working-directory: tts_proxy
         run: python -m unittest test_server -v
+
+  release:
+    name: GitHub Release (tagged builds)
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        working-directory: scribe_me_app
+        run: flutter pub get
+
+      - name: Build APK
+        working-directory: scribe_me_app
+        run: flutter build apk --debug
+
+      - name: Publish release with APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            scribe_me_app/build/app/outputs/flutter-apk/app-debug.apk \
+            --title "Baseer ${{ github.ref_name }} (debug build)" \
+            --notes "Debug APK built by GitHub Actions from tag ${{ github.ref_name }} (commit ${{ github.sha }}). Installable directly for on-device testing; not a signed Play Store build."
