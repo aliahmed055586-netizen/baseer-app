@@ -43,7 +43,7 @@ class TaskRunResult {
 class TaskVoiceParser {
   TaskVoiceParser._();
 
-  static const List<String> _sendWords = {'ارسال', 'ابعت', 'send'};
+  static const Set<String> _sendWords = {'ارسال', 'ابعت', 'send'};
 
   /// "افتح واتساب وابعت لأحمد رسالة أنا جاي بعد عشر دقايق" →
   /// open WhatsApp, tap أحمد, type the message. The send tap itself is *not*
