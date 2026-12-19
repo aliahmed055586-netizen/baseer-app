@@ -256,7 +256,7 @@ class VoiceTaskRunner {
         if (TaskVoiceParser.isSendOrCallTarget(target)) {
           final question = target.contains('اتصال') || target.contains('call')
               ? 'قبل ما أتصل، متأكد؟ قول أيوه أو لا.'
-              : 'قبل ما أدوس $target وأبعت، متأكد؟ قول أيوه أو لا.';
+              : 'قبل ما أدوس $target و ابعت، متأكد؟ قول أيوه أو لا.';
           final agreed = await confirm?.call(question) ?? false;
           if (!agreed) {
             await _voice.announce(

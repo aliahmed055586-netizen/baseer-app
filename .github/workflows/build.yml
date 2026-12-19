@@ -45,7 +45,7 @@ jobs:
           flutter test -r expanded 2>&1 | tee /tmp/testout.txt
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            grep -E "Expected:|Actual:|Which:|test description|\[E\]|Some tests failed" /tmp/testout.txt | tail -40 | while IFS= read -r line; do echo "::error::$line"; done || true
+            grep -B40 "\[E\]" /tmp/testout.txt | grep -E "Expected:|Actual:|Which:|\[E\]|Error|Exception|error:" | tail -80 | while IFS= read -r line; do echo "::error::$line"; done || true
           fi
           exit $status
 
