@@ -49,7 +49,23 @@ starts automatically.
 Keys are never committed: pass them at build time (dart-define) or in
 `tts_proxy/.env` (server-side only).
 
-## Tests
+## Tests & CI
 
-- Flutter: `flutter test` (214 passed, 9 skipped)
-- Proxy: `python -m unittest test_server` in `tts_proxy/`
+GitHub Actions (`.github/workflows/build.yml`) runs on every push:
+
+- `flutter analyze` — clean
+- `flutter test` — **255 passed, 9 skipped** (verified in CI)
+- `flutter build apk --debug` — APK uploaded as a workflow artifact
+- TTS proxy: `python -m unittest test_server` — **20 tests**
+
+Latest verified run: https://github.com/aliahmed055586-netizen/baseer-app/actions
+(run 50482289710, all green).
+
+### Cutting a release
+
+Push a `v*` tag and the workflow's release job builds the APK and attaches
+it to a GitHub Release automatically:
+
+```
+git tag v1.0.0 && git push origin v1.0.0
+```
