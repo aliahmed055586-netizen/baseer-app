@@ -51,7 +51,14 @@ jobs:
 
       - name: Build debug APK
         working-directory: scribe_me_app
-        run: flutter build apk --debug
+        run: |
+          set +e
+          flutter build apk --debug 2>&1 | tee /tmp/build.txt
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E "^e: |error:|FAILED|What went wrong|Execution failed|Manifest merger|Incompatible|Unresolved|Type mismatch|Cannot access|no value passed|Unmatched" /tmp/build.txt | head -50 | while IFS= read -r line; do echo "::error::$line"; done || true
+          fi
+          exit $status
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
