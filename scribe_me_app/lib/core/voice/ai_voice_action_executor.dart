@@ -61,6 +61,7 @@ class AiVoiceActionExecutor {
 
   /// wifi | bluetooth | torch | volumeUp | volumeDown | airplane.
   /// Returns 'done' | 'opened_settings' | 'unsupported' | 'failed'.
+  /// Returns a status word: 'done' | 'opened_settings' | 'unavailable'.
   Future<String> Function(String setting, bool enabled)? onDeviceSetting;
 
   /// Spoken lines for the latest notifications ([] when none / no access).
