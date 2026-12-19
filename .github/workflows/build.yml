@@ -56,7 +56,9 @@ jobs:
           flutter build apk --debug 2>&1 | tee /tmp/build.txt
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            grep -E "^e: |error:|FAILED|What went wrong|Execution failed|Manifest merger|Incompatible|Unresolved|Type mismatch|Cannot access|no value passed|Unmatched" /tmp/build.txt | head -50 | while IFS= read -r line; do echo "::error::$line"; done || true
+            { grep -E "^e: " /tmp/build.txt | head -30;
+              grep -A12 "What went wrong:" /tmp/build.txt | head -14;
+              grep -E "Could not resolve|Could not find|Manifest merger failed|uses-permission" /tmp/build.txt | head -10; } | while IFS= read -r line; do echo "::error::$line"; done || true
           fi
           exit $status
 
