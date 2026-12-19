@@ -278,8 +278,8 @@ class _NavBarScreenState extends State<NavBarScreen> {
           if (lines.length >= 12) break;
         }
         return lines;
-      }
-      ..onRunTask = (task) => _taskRunner.run(task);
+      };
+    executor.onRunTask = (task) => _taskRunner.run(task);
     return executor;
   }
 
