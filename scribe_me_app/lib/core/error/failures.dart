@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:equatable/equatable.dart';
 
 /// Domain-level failures. Repositories return `Either<Failure, T>` (dartz),
@@ -57,6 +58,16 @@ class MockFailure extends Failure {
 
 /// Maps any thrown object to a user-presentable failure.
 Failure mapExceptionToFailure(Object error) {
+  if (error is DioException) {
+    if (error.error is Failure) return error.error! as Failure;
+    if (error.type == DioExceptionType.connectionError) return const NetworkFailure();
+    if (error.type == DioExceptionType.connectionTimeout ||
+        error.type == DioExceptionType.sendTimeout ||
+        error.type == DioExceptionType.receiveTimeout) return const TimeoutFailure();
+    final status = error.response?.statusCode;
+    if (status == 401) return const AuthFailure('تعذر التحقق من بيانات الدخول.');
+    return ServerFailure('تعذر إتمام الطلب. حاول مرة تانية.', statusCode: status);
+  }
   final text = error.toString();
   if (text.contains('SocketException') || text.contains('Failed host lookup')) {
     return const NetworkFailure();

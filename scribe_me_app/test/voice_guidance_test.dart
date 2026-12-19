@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show CancelToken;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -5,8 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:scribe_me_app/core/config/app_config.dart';
-import 'package:scribe_me_app/core/cubit/dev_mode_cubit.dart';
 import 'package:scribe_me_app/core/di/backend_resolver.dart';
 import 'package:scribe_me_app/core/di/injector.dart';
 import 'package:scribe_me_app/core/models/document_models.dart';
@@ -86,7 +85,7 @@ class _FakeExtraction extends DocumentExtractionService {
       'الملف ده تقرير شهري، الإيرادات زادت 12%، والمواعيد كلها في آخر الشهر.';
 
   @override
-  Future<String?> summarizeDocument({required String context}) async => cannedSummary;
+  Future<String?> analyzeBook(String text,String? question,CancelToken token) async => cannedSummary;
 
   @override
   Future<ExtractionOutcome> extract({
@@ -120,6 +119,17 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('spoken UI layer', () {
+    test('screen reader suppresses duplicate prompts but not explicit reading', () async {
+      final tts = _RecordingTts();
+      final voice = VoiceUiService(tts: tts)..screenReader = true;
+      await voice.announceControl('إيقاف');
+      await voice.announceScreen('الرئيسية');
+      await voice.announceOptions(['التالي']);
+      expect(tts.spoken, isEmpty);
+      expect(tts.stops, 0);
+      await voice.announce('محتوى الصفحة', force: true);
+      expect(tts.spoken, ['محتوى الصفحة']);
+    });
     test('speaks in Arabic and cuts off the previous announcement', () async {
       final tts = _RecordingTts();
       final voice = VoiceUiService(tts: tts);
@@ -356,10 +366,8 @@ void main() {
       hive = HiveService();
       await hive.init(path: tempDir.path);
       final backend = MockBackend(hive, prefs);
-      final devMode = DevModeCubit(prefs);
-      await devMode.setMode(AppMode.mock);
       repo = DocumentRepository(
-        BackendResolver(mock: backend, dev: backend, prod: backend, devMode: devMode),
+        BackendResolver(backend),
       );
       tts = _RecordingTts();
       voice = VoiceUiService(tts: tts);
@@ -420,10 +428,8 @@ void main() {
       hive = HiveService();
       await hive.init(path: tempDir.path);
       final backend = MockBackend(hive, prefs);
-      final devMode = DevModeCubit(prefs);
-      await devMode.setMode(AppMode.mock);
       repo = DocumentRepository(
-        BackendResolver(mock: backend, dev: backend, prod: backend, devMode: devMode),
+        BackendResolver(backend),
       );
       tts = _RecordingTts();
       voice = VoiceUiService(tts: tts);

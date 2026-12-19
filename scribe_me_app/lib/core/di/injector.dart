@@ -1,4 +1,6 @@
 import 'package:get_it/get_it.dart';
+
+import '../models/system_models.dart';
 import '../voice/live_assist_bridge.dart';
 import '../voice/ai_voice_action_executor.dart';
 import '../voice/ai_action_router.dart';
@@ -7,15 +9,18 @@ import '../config/app_config.dart';
 import '../cubit/dev_mode_cubit.dart';
 import '../cubit/ui_cubits.dart';
 import '../network/api_client.dart';
+import '../network/baseer_accounts.dart';
 import '../network/backend_api.dart';
 import '../network/dio_client.dart';
 import '../services/analytics_service.dart';
 import '../services/azure_tts_player.dart';
+import '../services/egyptian_speech_config.dart';
 import '../services/chime_service.dart';
 import '../services/document_extraction_service.dart';
 import '../services/pdf_raster_service.dart';
 import '../services/speech_service.dart';
 import '../services/permission_service.dart';
+import '../services/private_gateway.dart';
 import '../services/platform_bridge.dart';
 import '../services/tts_service.dart';
 import '../services/vision_service.dart';
@@ -38,8 +43,7 @@ import '../voice/global_voice_controller.dart';
 
 final GetIt getIt = GetIt.instance;
 
-/// Composition root. Everything is a lazy singleton so the app boots fast and
-/// the Dev Console can swap the active backend without rebuilding the graph.
+/// Composition root. Register only the selected backend.
 class Injector {
   Injector._();
 
@@ -55,16 +59,25 @@ class Injector {
     getIt.registerLazySingleton<PlatformBridge>(PlatformBridge.new);
     getIt.registerLazySingleton<AnalyticsService>(AnalyticsService.new);
     getIt.registerLazySingleton<PermissionService>(PermissionService.new);
-    getIt.registerLazySingleton<TtsService>(TtsService.new);
-    getIt.registerLazySingleton<AzureTtsPlayer>(
-      () => AzureTtsPlayer(fallback: getIt<TtsService>()),
-    );
+    final gateway = PrivateGateway.configured ? PrivateGateway() : null;
+    if (gateway != null) getIt.registerSingleton<PrivateGateway>(gateway);
+    getIt.registerLazySingleton<AzureTtsPlayer>(() => AzureTtsPlayer(
+      gateway: gateway,
+      enabled: prefs.cloudSpeech,
+      allowDeviceFallback: prefs.allowDeviceFallback,
+      config: EgyptianSpeechConfig(
+        voice: EgyptianVoice.fromPref(prefs.egyptianVoice),
+        pace: SpeechPace.fromPref(prefs.egyptianPace),
+        prosody: ProsodyLevel.fromPref(prefs.egyptianProsody),
+      ),
+    ), dispose: (player) => player.dispose());
+    getIt.registerLazySingleton<TtsService>(() => TtsService(neural: getIt<AzureTtsPlayer>()));
     getIt.registerLazySingleton<FrameGrabber>(FrameGrabber.new);
-    getIt.registerLazySingleton<VisionService>(VisionService.new);
+    getIt.registerLazySingleton<VisionService>(() => VisionService(gateway: gateway));
     getIt.registerLazySingleton<ChimeService>(ChimeService.new);
     getIt.registerLazySingleton<SpeechService>(SpeechService.new);
     getIt.registerLazySingleton<VibrationService>(VibrationService.new);
-    getIt.registerLazySingleton<VoiceUiService>(VoiceUiService.new);
+    getIt.registerLazySingleton<VoiceUiService>(() => VoiceUiService(tts: getIt<TtsService>()));
     getIt.registerLazySingleton<LiveAssistBridge>(LiveAssistBridge.new);
     getIt.registerLazySingleton<AiActionRouter>(
       () => AiActionRouter(vision: getIt<VisionService>()),
@@ -74,9 +87,10 @@ class Injector {
     );
     getIt.registerLazySingleton<GlobalVoiceController>(
       () => GlobalVoiceController(
+        stt: getIt<SpeechService>(),
         voice: getIt<VoiceUiService>(),
         // The controller watches TTS so it never acts on the app's own voice.
-        ttsSpeaking: getIt<TtsService>().speaking,
+        ttsSpeaking: getIt<TtsService>().audible,
       ),
     );
     getIt.registerLazySingleton<PdfRasterService>(PdfRasterService.new);
@@ -109,41 +123,18 @@ class Injector {
       () => SoundProcessingCubit(getIt<PrefsService>()),
     );
 
-    // ---- networking: one Dio client per environment + the local simulation
-    getIt.registerLazySingleton<DioClient>(
-      () => DioClient(getIt<SecureStorageService>(), baseUrl: AppConfig.prodBaseUrl),
-      instanceName: 'prod',
-    );
-    getIt.registerLazySingleton<DioClient>(
-      () => DioClient(getIt<SecureStorageService>(), baseUrl: AppConfig.devBaseUrl),
-      instanceName: 'dev',
-    );
-    getIt.registerLazySingleton<BackendApi>(
-      () => MockBackend(getIt<HiveService>(), getIt<PrefsService>()),
-      instanceName: 'mock',
-    );
-    getIt.registerLazySingleton<BackendApi>(
-      () => ApiClient(
-        getIt<DioClient>(instanceName: 'prod'),
-        deviceContext: MockBackend(getIt<HiveService>(), getIt<PrefsService>()).deviceContext,
-      ),
-      instanceName: 'prod',
-    );
-    getIt.registerLazySingleton<BackendApi>(
-      () => ApiClient(
-        getIt<DioClient>(instanceName: 'dev'),
-        deviceContext: MockBackend(getIt<HiveService>(), getIt<PrefsService>()).deviceContext,
-      ),
-      instanceName: 'dev',
-    );
-    getIt.registerLazySingleton<BackendResolver>(
-      () => BackendResolver(
-        mock: getIt<BackendApi>(instanceName: 'mock'),
-        dev: getIt<BackendApi>(instanceName: 'dev'),
-        prod: getIt<BackendApi>(instanceName: 'prod'),
-        devMode: getIt<DevModeCubit>(),
-      ),
-    );
+    final device = DeviceContext(deviceId: await secure.deviceId ?? '');
+    if (AppConfig.demo) {
+      getIt.registerLazySingleton<BackendApi>(() => MockBackend(hive, prefs));
+    } else if (AppConfig.accounts) {
+      final accounts = BaseerAccounts(secure, gateway!, device);
+      getIt.registerSingleton<BaseerAccounts>(accounts);
+      getIt.registerSingleton<BackendApi>(accounts);
+    } else {
+      getIt.registerLazySingleton<DioClient>(() => DioClient(secure, baseUrl: AppConfig.apiUrl));
+      getIt.registerLazySingleton<BackendApi>(() => ApiClient(getIt<DioClient>(), deviceContext: device));
+    }
+    getIt.registerLazySingleton<BackendResolver>(() => BackendResolver(getIt<BackendApi>()));
 
     // ---- repositories
     getIt.registerLazySingleton<AuthRepository>(
@@ -170,12 +161,8 @@ class Injector {
 
   /// Wires the session-expiry hook of the production client to a callback.
   static void bindSessionExpiry(void Function() onExpired) {
-    if (getIt.isRegistered<DioClient>(instanceName: 'prod')) {
-      getIt<DioClient>(instanceName: 'prod').onSessionExpired = onExpired;
-    }
-    if (getIt.isRegistered<DioClient>(instanceName: 'dev')) {
-      getIt<DioClient>(instanceName: 'dev').onSessionExpired = onExpired;
-    }
+    if (getIt.isRegistered<BaseerAccounts>()) getIt<BaseerAccounts>().onExpired = onExpired;
+    if (getIt.isRegistered<DioClient>()) getIt<DioClient>().onSessionExpired = onExpired;
   }
 
   static Future<void> reset() => getIt.reset();

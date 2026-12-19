@@ -56,6 +56,7 @@ class ProfileRepository {
 
   Future<Either<Failure, UserModel>> subscribe(PlanModel plan) async {
     try {
+      if (!_resolver.isMock) return const Left(ServerFailure('الدفع غير متاح حاليًا.'));
       final isMax = plan.type.isMax;
       final user = await _resolver.current.updateProfile({
         'plan_type': plan.type.id,

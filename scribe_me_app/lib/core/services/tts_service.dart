@@ -5,6 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
 import 'app_logger.dart';
+import 'azure_tts_player.dart';
+import 'baseer_prompts.dart';
+import 'scene_clips.dart';
+import 'egyptian_speech_chunker.dart';
 import 'tts_voice_selector.dart';
 
 /// Voice guidance + narration playback for assistive flows
@@ -16,24 +20,25 @@ import 'tts_voice_selector.dart';
 /// language or a dead engine falls back to the device default voice rather than
 /// going silently mute — silence here is indistinguishable from a bug.
 class TtsService {
-  TtsService();
+  TtsService({AzureTtsPlayer? neural}) : _neural = neural;
+  final AzureTtsPlayer? _neural;
+  bool get hasPrompts => _neural != null;
+  DateTime? _lastWarning;
+  String _lastOutput = '';
+  String get lastOutput => _lastOutput;
+  Future<bool>? _binding;
 
   final FlutterTts _tts = FlutterTts();
 
-  /// True while an utterance is sounding.
-  ///
-  /// The global voice controller watches this so it never acts on the app's own
-  /// voice coming back through the speaker. Cleared from the engine's own
-  /// completion/cancel/error callbacks — `speak()` returns when the utterance is
-  /// *accepted*, not when it finishes — with a watchdog so a callback that never
-  /// arrives cannot leave the app permanently deaf to everything but "توقف".
+  /// Covers both fetching and playback; late engine callbacks cannot clear it.
   final ValueNotifier<bool> speaking = ValueNotifier<bool>(false);
 
-  Timer? _speakWatchdog;
+  final audible = ValueNotifier<bool>(false);
   bool _engineReady = false;
-  bool _bindAttempted = false;
+
   bool _muted = false;
-  bool _stopping = false;
+
+  int _stopGeneration = 0;
   String? _lastError;
   String _activeLocale = '';
   int _spokenUtterances = 0;
@@ -41,7 +46,7 @@ class TtsService {
   /// Locale used when a caller does not name one. Live Assist sets this to
   /// Arabic as soon as the screen opens, so speech never depends on the device
   /// locale; other features keep the English default.
-  String _defaultLocale = 'en-US';
+  String _defaultLocale = 'ar-EG';
 
   /// The Arabic dialect this device can actually speak, chosen at [init] with
   /// Egyptian first. Every `ar`-ish request resolves through it.
@@ -85,11 +90,11 @@ class TtsService {
       }
       _arabicLocale = choice.localeId;
       _arabicVoice = choice.voice;
+      await _tts.setLanguage(choice.localeId);
       if (choice.voice != null) {
         // setVoice is the only way to choose between two voices of the same locale.
         await _tts.setVoice(choice.voice!);
       }
-      await _tts.setLanguage(choice.localeId);
       final available = await _tts.isLanguageAvailable(choice.localeId);
       AppLogger.instance.log(
         'tts',
@@ -128,8 +133,13 @@ class TtsService {
   /// can be told apart from an unwired one.
   Future<bool> init({bool force = false}) async {
     if (_engineReady && !force) return true;
-    if (_bindAttempted && !force) return _engineReady;
-    _bindAttempted = true;
+    return _binding ??= _bind().timeout(const Duration(seconds: 3), onTimeout: () => false).whenComplete(() {
+      _binding = null;
+    });
+  }
+
+  Future<bool> _bind() async {
+    _activeLocale = '';
     try {
       final engines = await _tts.getEngines;
       final defaultEngine = await _tts.getDefaultEngine;
@@ -150,7 +160,9 @@ class TtsService {
         );
         return false;
       }
-      await _tts.setVolume(1.0); // flutter_tts speaks on STREAM_MUSIC by default
+      await _tts.setVolume(
+        1.0,
+      ); // flutter_tts speaks on STREAM_MUSIC by default
       // Pick the dialect before the first utterance: an assistant that starts in the
       // wrong Arabic, or in English, has already failed the user it is for.
       await _selectArabicVoice(languages);
@@ -159,25 +171,10 @@ class TtsService {
       );
       await _tts.setPitch(pitch);
       await _tts.awaitSpeakCompletion(true);
-      // These handlers are void-returning setters in flutter_tts, not futures.
-      _tts.setStartHandler(
-        () => AppLogger.instance.log('tts', 'utterance started'),
-      );
-      _tts.setCompletionHandler(() {
-        _speakWatchdog?.cancel();
-        speaking.value = false;
-        AppLogger.instance.log('tts', 'utterance completed');
-      });
-      _tts.setCancelHandler(() {
-        _speakWatchdog?.cancel();
-        speaking.value = false;
-        AppLogger.instance.log('tts', 'utterance cancelled');
-      });
+      // A late completion callback has no utterance id. Only the generation
+      // that called speak may clear the shared speaking flag.
       _tts.setErrorHandler((message) {
-        _speakWatchdog?.cancel();
-        speaking.value = false;
         _lastError = '$message';
-        AppLogger.instance.log('tts', 'engine error: $message');
       });
       _engineReady = true;
       _lastError = null;
@@ -207,14 +204,18 @@ class TtsService {
     try {
       var chosen = wanted;
       final available = await _tts.isLanguageAvailable(wanted);
-      if (available != true) {
+      if (available != true && !wanted.startsWith('ar')) {
         chosen = await _fallbackLocale(wanted);
         AppLogger.instance.log(
           'tts',
           'language $wanted not installed (available=$available) — using $chosen',
         );
       }
+      if (wanted.startsWith('ar') && _arabicLocale != null)
+        chosen = _arabicLocale!;
       await _tts.setLanguage(chosen);
+      if (chosen == _arabicLocale && _arabicVoice != null)
+        await _tts.setVoice(_arabicVoice!);
       _activeLocale = chosen;
       AppLogger.instance.log(
         'tts',
@@ -239,7 +240,9 @@ class TtsService {
     }
     try {
       final voice = await _tts.getDefaultVoice;
-      final locale = voice is Map ? (voice['locale'] ?? voice['language']) : null;
+      final locale = voice is Map
+          ? (voice['locale'] ?? voice['language'])
+          : null;
       if (locale is String && locale.isNotEmpty) return locale;
     } on Object catch (_) {
       // fall through to the requested tag; the engine will use its own default
@@ -247,125 +250,179 @@ class TtsService {
     return wanted;
   }
 
-  /// Speaks [text], waiting for the utterance to finish. True when accepted.
-  Future<bool> speak(String text, {String? localeCode}) async {
-    if (_muted) {
-      AppLogger.instance.log('tts', 'speak skipped (muted)');
-      return false;
-    }
-    if (text.trim().isEmpty) return false;
-    final locale = await useLanguage(localeCode);
-    return _utter(text, locale);
-  }
+  Future<bool> speak(String text, {String? localeCode}) =>
+      speakWhileCurrent(text, localeCode: localeCode);
 
-  /// Interrupts current speech and speaks [text] — for priority guidance.
-  Future<bool> announce(String text, {String? localeCode}) async {
-    if (_muted) {
-      AppLogger.instance.log('tts', 'announce skipped (muted)');
-      return false;
-    }
-    if (text.trim().isEmpty) return false;
-    final locale = await useLanguage(localeCode);
-    try {
-      await _tts.stop();
-    } on Object catch (_) {}
-    return _utter(text, locale);
-  }
+  Future<bool> announce(String text, {String? localeCode}) =>
+      speakWhileCurrent(text, localeCode: localeCode);
 
-  /// Speaking takes roughly one character per 60 ms at rate 0.5; the extra second
-  /// is slack. Only used to release the flag if the engine never calls back.
   static Duration estimateSpeech(String text) =>
-      Duration(milliseconds: 1000 + (text.length * 60).clamp(0, 120000));
+      Duration(milliseconds: 5000 + text.length * 160);
 
-  Future<bool> _utter(String text, String locale) async {
-    final preview = text.length > 60 ? '${text.substring(0, 60)}…' : text;
-    _stopping = false;
+  /// Latest utterance wins across all screens. Scene freshness is checked after
+  /// fetching and loading audio, not just when putting the text on the queue.
+  Future<bool> speakWhileCurrent(
+    String text, {
+    String? localeCode,
+    bool Function()? valid,
+    bool localOnly = false,
+    bool liveScene = false,
+  }) => _speak(text, localeCode: localeCode, valid: valid,
+      localOnly: localOnly, liveScene: liveScene);
+
+  // Demo audio goes through the same interruption & echo guard, but never
+  // submits anything to a provider or silently synthesizes a replacement.
+  Future<bool> playExample(String text, bool Function() valid) =>
+      _speak(text, localeCode: 'ar', valid: valid, liveScene: true,
+          localOnly: true, clipsOnly: true);
+
+  Future<bool> _speak(
+    String text, {
+    String? localeCode,
+    bool Function()? valid,
+    bool localOnly = false,
+    bool liveScene = false,
+    bool clipsOnly = false,
+  }) async {
+    if (_muted || text.trim().isEmpty || valid?.call() == false) return false;
+    final id = ++_stopGeneration;
+    bool current() =>
+        id == _stopGeneration && !_muted && valid?.call() != false;
+    final replace = speaking.value;
+    _lastOutput = text;
+    audible.value = false;
     speaking.value = true;
-    _speakWatchdog?.cancel();
-    _speakWatchdog = Timer(estimateSpeech(text), () {
-      if (speaking.value) {
-        AppLogger.instance.log('tts', 'speaking flag released by watchdog');
-        speaking.value = false;
-      }
-    });
-    AppLogger.instance.log(
-      'tts',
-      'speak[$locale] ($_spokenUtterances) "$preview"',
-    );
     try {
-      final result = await _tts.speak(text);
-      _spokenUtterances++;
-      // A null/false result means the engine declined the utterance (no voice
-      // data, engine busy, audio focus refused).
-      if (result != 1 && result != true && result != null) {
-        // A stop() we asked for (ending the session, muting) cancels the
-        // in-flight utterance and makes speak() report 0 — that is not a
-        // rejection, and must not trigger the wrong-language fallback.
-        if (_stopping) {
-          AppLogger.instance.log('tts', 'utterance stopped on request (result=$result)');
+      if (replace) await _silence();
+      if (!current()) return false;
+      final neural = _neural;
+      neural?.playback = (playing) {
+        if (id == _stopGeneration) audible.value = playing;
+      };
+
+      final arabic = _locale(localeCode).startsWith('ar');
+      if (arabic && neural != null) {
+        final path = liveScene ? SceneClips.asset(text) : null;
+        if (path != null) {
+          if (await neural.playAsset(path, current, scene: true)) {
+            if (id != _stopGeneration) return false;
+            _spokenUtterances++;
+            return true;
+          }
+          if (!current()) return false;
+        }
+        for (final prompt in BaseerPrompt.values) {
+          if (text != prompt.text) continue;
+          if (await neural.playPrompt(prompt, current)) {
+            _spokenUtterances++;
+            return true;
+          }
+          if (!current()) return false;
+          break;
+        }
+      }
+      if (clipsOnly) return false;
+      final useCloud = arabic && !localOnly && neural != null && neural.enabled;
+      final chunks = EgyptianSpeechChunker.split(text, maxLength: liveScene && useCloud ? 110 : EgyptianSpeechChunker.maxChunkLength);
+      var first = 0;
+      if (useCloud) {
+        neural.realtime = liveScene;
+        try {
+          if (!neural.hasProxy && neural.gateway != null) {
+            await neural.gateway!.reconnect().timeout(const Duration(milliseconds: 1200), onTimeout: () => false);
+            if (!current()) return false;
+          }
+          if (neural.available) first = await neural.play(chunks, current);
+        } on Object {
+          if (!current()) return false;
+          // Continue through the same user-selected fallback as a failed request.
+          await neural.stop();
+        }
+        if (id != _stopGeneration) return false;
+        _spokenUtterances += first;
+        if (first < chunks.length && !neural.allowDeviceFallback) {
+          // Don't switch timbre halfway through a page. Avoid a loop of
+          // spoken outage messages on the camera's periodic refresh.
+          final now = DateTime.now();
+          if (current() && (_lastWarning == null ||
+              now.difference(_lastWarning!) > const Duration(seconds: 20))) {
+            _lastWarning = now;
+            _lastOutput = BaseerPrompt.unavailable.text;
+            await neural.playPrompt(BaseerPrompt.unavailable, current);
+          }
           return false;
         }
-        _lastError = 'speak rejected ($result)';
-        AppLogger.instance.log('tts', 'speak rejected by engine: $result');
-        // If the text cannot be spoken in the requested voice (wrong script for
-        // the voice, or the engine busy), speak it with the device default voice
-        // rather than leaving a blind user in silence.
-        if (locale != 'en-US') {
-          try {
-            await _tts.setLanguage('en-US');
-            final retry = await _tts.speak(text);
-            _spokenUtterances++;
-            AppLogger.instance.log(
-              'tts',
-              'speak retried in en-US after rejection (result=$retry)',
-            );
-            await _tts.setLanguage(locale);
-            return retry == 1 || retry == true || retry == null;
-          } on Object catch (fallbackError) {
-            _lastError = '$fallbackError';
-            AppLogger.instance.log('tts', 'en-US fallback failed: $fallbackError');
+      }
+      if (first >= chunks.length) return first > 0;
+      if (!current()) return false;
+      final locale = await useLanguage(localeCode).timeout(const Duration(seconds: 3));
+      for (final chunk in chunks.skip(first)) {
+        if (!current()) return false;
+        AppLogger.instance.log('tts', 'speak[$locale] ($_spokenUtterances)');
+        audible.value = true;
+        var result = await _tts.speak(chunk).timeout(estimateSpeech(chunk));
+        // Some engines advertise a voice but reject it when its data is
+        // missing. Retry only an explicit rejection, never a timeout/stop.
+        if ((result == 0 || result == false || result == -1) &&
+            arabic && current()) {
+          _arabicVoice = null;
+          _activeLocale = '';
+          for (final tag in {locale, 'ar-SA', 'ar-EG', 'ar'}) {
+            if (!current()) return false;
+            final accepted = await _tts.setLanguage(tag)
+                .timeout(const Duration(milliseconds: 450));
+            if (accepted == 1 || accepted == true) {
+              _arabicLocale = tag;
+              _activeLocale = tag;
+              break;
+            }
           }
+          if (!current()) return false;
+          result = await _tts.speak(chunk).timeout(estimateSpeech(chunk));
         }
-        return false;
+        if (id != _stopGeneration ||
+            (result != 1 && result != true && result != null))
+          return false;
+        _spokenUtterances++;
       }
       return true;
-    } on Object catch (e) {
-      _lastError = '$e';
-      AppLogger.instance.log('tts', 'speak failed: $e');
-      // One retry after a forced rebind: engines get dropped (audio focus loss,
-      // service restart) and a single retry recovers most of those.
-      try {
-        await init(force: true);
-        await _tts.setLanguage(locale);
-        await _tts.speak(text);
-        _spokenUtterances++;
-        AppLogger.instance.log('tts', 'speak recovered after rebind');
-        return true;
-      } on Object catch (retryError) {
-        _lastError = '$retryError';
-        AppLogger.instance.log('tts', 'speak retry failed: $retryError');
-        return false;
+    } on Object catch (error) {
+      if (id == _stopGeneration) {
+        _lastError = error.runtimeType.toString();
+        _engineReady = false;
+        await _silence();
+      }
+      return false;
+    } finally {
+      if (id == _stopGeneration) {
+        audible.value = false;
+        speaking.value = false;
       }
     }
   }
 
-  Future<void> stop() async {
-    _stopping = true;
-    _speakWatchdog?.cancel();
-    speaking.value = false;
+  Future<void> _stopDevice() async {
     try {
-      await _tts.stop();
-    } on Object catch (_) {}
+      await _tts.stop().timeout(const Duration(milliseconds: 650));
+    } on Object {
+      /* no local engine */
+    }
+  }
+
+  Future<void> _silence() async {
+    await Future.wait([if (_neural != null) _neural.stop(), _stopDevice()]);
+  }
+
+  Future<void> stop() {
+    ++_stopGeneration;
+    audible.value = false;
+    speaking.value = false;
+    return _silence();
   }
 
   void setMuted(bool muted) {
     _muted = muted;
-    AppLogger.instance.log('tts', 'muted=$muted');
-    if (muted) {
-      _speakWatchdog?.cancel();
-      speaking.value = false;
-      _tts.stop().catchError((Object _) => 0);
-    }
+    if (muted) unawaited(stop());
   }
 
   Future<void> setRate(double rate) async {
@@ -411,7 +468,10 @@ class TtsService {
     // Every Arabic request resolves through the device's chosen dialect, so
     // "prefer Egyptian" is decided once (in the selector) instead of being
     // hard-coded per call site.
-    final resolved = TtsVoiceSelector.normaliseRequest(code ?? '', _arabicLocale);
+    final resolved = TtsVoiceSelector.normaliseRequest(
+      code ?? _defaultLocale,
+      _arabicLocale,
+    );
     if (resolved.trim().isEmpty) return _defaultLocale;
     switch (resolved) {
       case 'ar':

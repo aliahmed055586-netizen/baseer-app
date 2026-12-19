@@ -10,6 +10,12 @@ import 'package:scribe_me_app/core/services/vision_service.dart';
 /// an Arabic sentence, a mangled mix, or nothing at all — so it is tested without
 /// needing a camera or ML Kit on the test host.
 void main() {
+  test('distinguish non-answers from descriptions with qualifications', () {
+    expect(VisionService.noSceneDetails('الصورة مش واضحة.'), isTrue);
+    expect(VisionService.noSceneDetails('UNKNOWN'), isTrue);
+    expect(VisionService.noSceneDetails('الصورة مش واضحة، لكن فيه سلم.'), isFalse);
+    expect(VisionService.composeSentence(['Smartphone'], arabic: true), contains('موبايل'));
+  });
   group('VisionService.composeSentence', () {
     test('Arabic: maps common room labels to an Arabic sentence', () {
       final text = VisionService.composeSentence(
@@ -22,7 +28,7 @@ void main() {
       expect(text, contains('باب'));
       // No English label may survive into an Arabic sentence.
       expect(text, isNot(contains('Chair')));
-      expect(text, startsWith('أرى أمامك'));
+      expect(text, startsWith('ظاهر في الصورة'));
     });
 
     test('Arabic: a hazard leads with a warning', () {

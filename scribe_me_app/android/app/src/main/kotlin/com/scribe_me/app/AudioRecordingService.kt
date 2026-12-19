@@ -2,6 +2,13 @@ package com.scribe_me.app
 
 import android.Manifest
 import android.app.Notification
+import android.app.PendingIntent
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import io.flutter.plugin.common.MethodChannel
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -34,6 +41,10 @@ class AudioRecordingService : Service() {
         private const val TAG = "AudioRecordingService"
         const val CHANNEL_ID = "audio_recording_channel"
         const val NOTIFICATION_ID = 1002
+        var channel: MethodChannel? = null
+        fun usable(context: Context) = isRunning && hasMicrophonePermission(context) &&
+            context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+
 
         @Volatile
         var isRunning: Boolean = false
@@ -70,18 +81,29 @@ class AudioRecordingService : Service() {
         }
 
         fun stop(context: Context) {
+            isRunning = false
+            WhatsAppAssist.connected?.cancel()
             context.stopService(Intent(context, AudioRecordingService::class.java))
         }
     }
 
+    private val timer = Handler(Looper.getMainLooper())
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = stop(context)
+    }
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "end" || channel == null) {
+            stop(this)
+            return START_NOT_STICKY
+        }
         if (!hasMicrophonePermission(this)) {
             lastError = "permission_denied"
             Log.w(TAG, "stopping: RECORD_AUDIO missing")
@@ -89,6 +111,8 @@ class AudioRecordingService : Service() {
             return START_NOT_STICKY
         }
         return try {
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            check(manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE)
             val notification = createNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -102,7 +126,8 @@ class AudioRecordingService : Service() {
             isRunning = true
             lastError = null
             Log.d(TAG, "microphone foreground service started (SDK " + Build.VERSION.SDK_INT + ")")
-            START_STICKY
+            timer.postDelayed({ stop(this) }, 10 * 60_000L)
+            START_NOT_STICKY
         } catch (e: Exception) {
             // Never let a rejected start take the process down: report and stop.
             lastError = e.javaClass.simpleName
@@ -114,7 +139,10 @@ class AudioRecordingService : Service() {
 
     override fun onDestroy() {
         isRunning = false
-        Log.d(TAG, "microphone foreground service destroyed")
+        timer.removeCallbacksAndMessages(null)
+        runCatching { unregisterReceiver(screenOff) }
+        WhatsAppAssist.connected?.cancel()
+        channel?.invokeMethod("ended", null)
         super.onDestroy()
     }
 
@@ -133,10 +161,14 @@ class AudioRecordingService : Service() {
 
     private fun createNotification(): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Live Assist active")
-            .setContentText("Listening through the microphone")
+            .setContentTitle("Baseer • المساعد بيسمعك")
+            .setContentText("الميكروفون شغّال • الجلسة لحد ١٠ دقايق")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(android.R.drawable.ic_delete, "إيقاف المساعد", PendingIntent.getService(this, 5,
+                Intent(this, AudioRecordingService::class.java).setAction("end"), PendingIntent.FLAG_IMMUTABLE))
+            .setDeleteIntent(PendingIntent.getService(this, 5, Intent(this, AudioRecordingService::class.java).setAction("end"), PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)
             .build()
 }

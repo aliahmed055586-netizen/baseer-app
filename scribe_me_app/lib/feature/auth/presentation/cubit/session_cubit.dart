@@ -51,18 +51,26 @@ class SessionCubit extends Cubit<SessionState> {
   final AuthRepository _auth;
   final ProfileRepository _profile;
 
+  int _epoch = 0;
+
   Future<void> bootstrap() async {
+    final epoch = _epoch;
     final hasSession = await _auth.hasSession();
+    if (epoch != _epoch) return;
     if (!hasSession) {
       emit(const SessionState(status: SessionStatus.unauthenticated));
       return;
     }
     // Fast path: paint from cache, then refresh in the background.
     final cached = await _auth.cachedUser();
+    if (epoch != _epoch) return;
     if (cached != null) {
       emit(SessionState(status: SessionStatus.authenticated, user: cached));
     }
     await refreshProfile(quiet: true);
+    if (epoch == _epoch && state.status == SessionStatus.unknown) {
+      emit(const SessionState(status: SessionStatus.unauthenticated));
+    }
   }
 
   Future<void> login({
@@ -93,24 +101,18 @@ class SessionCubit extends Cubit<SessionState> {
     );
   }
 
-  Future<void> signInWithGoogle({required String idToken, String? email}) async {
-    emit(state.copyWith(busy: true, clearFailure: true));
-    final result = await _auth.signInWithGoogle(idToken: idToken, email: email);
-    result.fold(
-      (failure) => emit(state.copyWith(busy: false, failure: failure)),
-      (session) => emit(SessionState(status: SessionStatus.authenticated, user: session.user)),
-    );
-  }
-
   Future<void> logout() async {
+    _epoch++;
     await _auth.logout();
     emit(const SessionState(status: SessionStatus.unauthenticated));
     AppLogger.instance.log('session', 'signed out');
   }
 
   Future<void> refreshProfile({bool quiet = false}) async {
+    final epoch = _epoch;
     if (!quiet) emit(state.copyWith(busy: true));
     final result = await _profile.fetch();
+    if (epoch != _epoch || isClosed) return;
     result.fold(
       (failure) {
         AppLogger.instance.log('session', 'profile refresh failed: ${failure.message}');
@@ -124,15 +126,17 @@ class SessionCubit extends Cubit<SessionState> {
 
   /// Applies a locally-refreshed user (from ProfileRepository) to session state.
   void updateUser(UserModel user) {
-    emit(state.copyWith(status: SessionStatus.authenticated, user: user, clearFailure: true));
+    if (!state.isAuthenticated || state.user?.id != user.id) return;
+    emit(state.copyWith(user: user, clearFailure: true));
   }
 
   /// Called when the HTTP layer exhausts its refresh ladder.
   void markExpired() {
-    if (state.status == SessionStatus.authenticated) {
-      emit(state.copyWith(status: SessionStatus.expired, failure: const AuthFailure()));
+    if (state.isAuthenticated || state.status == SessionStatus.unknown) {
+      _epoch++;
+      emit(const SessionState(status: SessionStatus.expired, failure: AuthFailure()));
     }
   }
 
-  void clearExpiry() => emit(state.copyWith(status: SessionStatus.unauthenticated));
+  void clearExpiry() => emit(const SessionState(status: SessionStatus.unauthenticated));
 }

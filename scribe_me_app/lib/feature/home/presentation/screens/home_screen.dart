@@ -2,6 +2,8 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../core/config/app_config.dart';
+import '../../../../core/widgets/room_demo.dart';
 import '../../../../core/di/injector.dart';
 import '../../../../core/models/document_models.dart';
 import '../../../../core/services/analytics_service.dart';
@@ -12,7 +14,11 @@ import '../../../../core/theme/baseer_graphics.dart';
 import '../../../../core/widgets/app_widgets.dart';
 import '../../../auth/presentation/cubit/session_cubit.dart';
 import '../cubit/scan_cubit.dart';
+import '../../../profile/presentation/widgets/egyptian_voice_settings_card.dart';
 import 'chat_screen.dart';
+import 'screen_description_card.dart';
+import 'phone_assistant_card.dart';
+import '../../../../core/voice/phone_assistant.dart';
 import 'file_history_screen.dart';
 
 /// Home = the assistive hub: load a document, read it aloud, jump to the reader,
@@ -21,7 +27,9 @@ import 'file_history_screen.dart';
 /// The order is the order a blind user needs it: what the app is, what it can do
 /// in one tap, what is loaded right now, then what was loaded before.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.startWalking, this.assistant});
+  final PhoneAssistant? assistant;
+  final Future<void> Function()? startWalking;
 
   static const String route = '/navBar';
 
@@ -30,17 +38,22 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  bool _introduced = false;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_introduced || !TickerMode.of(context)) return;
+    _introduced = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
       await context.read<ScanCubit>().loadRecent();
       if (!mounted) return;
       final prefs = getIt<PrefsService>();
       if (!prefs.homeOnboardingShown) {
         await prefs.markHomeOnboarding();
         getIt<AnalyticsService>().track(AnalyticsService.homeOnboardingShown);
-        if (mounted) _showHowToUse();
+        if (!AppConfig.accounts && mounted && TickerMode.of(context)) _showHowToUse();
       }
     });
   }
@@ -64,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 Expanded(
                   child: Text(
                     'home_info_$i'.tr(),
-                    style: AppTypography.body.copyWith(color: AppColors.textMid),
+                    style: AppTypography.body.copyWith(color: AppColors.textMidOf(context)),
                   ),
                 ),
               ],
@@ -106,8 +119,32 @@ class _HomeScreenState extends State<HomeScreen> {
         child: ListView(
           padding: AppSpacing.screenPadding,
           children: [
-            _heroCard(),
+            if(state.pageTexts.isNotEmpty) ...[
+              _readerWorkstation(state),
+            ] else _heroCard(),
             const SizedBox(height: AppSpacing.md),
+            if (AppConfig.localMedia) ...[
+              _actions(),
+              if (AppConfig.plusPreview) ...[
+                const SizedBox(height: 12),
+                const RoomDemoButton(),
+              ],
+              if (AppConfig.accounts) ...[
+                const SizedBox(height: 12),
+                if (widget.assistant != null) PhoneAssistantCard(widget.assistant!),
+                const SizedBox(height: 12),
+                const ScreenDescriptionCard(),
+              ],
+              const SizedBox(height: 12),
+              Wrap(alignment: WrapAlignment.spaceBetween, children: [
+                TextButton.icon(
+                  onPressed: () => BaseerBottomSheet.show<void>(context,
+                    title: 'voice_studio'.tr(), children: const [EgyptianVoiceSettingsCard()]),
+                  icon: const Icon(Icons.graphic_eq_rounded), label: Text('voice_studio'.tr())),
+                TextButton.icon(onPressed: _showHowToUse,
+                  icon: const Icon(Icons.help_outline_rounded), label: Text('how_to_use'.tr())),
+              ]),
+            ] else ...[
             BaseerSectionHeader(
               title: 'scan_file'.tr(),
               subtitle: 'smart_scan_subtitle'.tr(),
@@ -122,11 +159,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             // The two things a user actually comes here to do get hero treatment.
             BaseerHeroActionTile(
-              title: 'upload_pdf'.tr(),
-              subtitle: 'pdf_max_size'.tr(),
+              title: (AppConfig.localMedia?'book_open':'upload_pdf').tr(),
+              subtitle: (AppConfig.localMedia?'book_limits':'pdf_max_size').tr(),
               icon: Icons.picture_as_pdf_outlined,
               gradient: AppColors.brandGradient,
-              speakLabel: 'رفع ملف PDF',
+              speakLabel: AppConfig.localMedia?'افتح كتاب بي دي إف أو ملف نصي':'رفع ملف PDF',
               onTap: () => context.read<ScanCubit>().pickAndUpload(ScannedFileType.pdf),
             ),
             const SizedBox(height: 12),
@@ -138,8 +175,13 @@ class _HomeScreenState extends State<HomeScreen> {
               speakLabel: 'مسح صورة أو اختيار صورة من المعرض',
               onTap: () => context.read<ScanCubit>().captureDocumentPage(fromCamera: false),
             ),
-            const SizedBox(height: AppSpacing.lg),
+            const SizedBox(height: 12),
             // The rest stay available as compact, equally accessible tiles.
+            if(AppConfig.localMedia)
+              BaseerHeroActionTile(title:'capture_photo'.tr(),subtitle:'guided_camera'.tr(),
+                icon:Icons.photo_camera_outlined,gradient:AppColors.hazardGradient,
+                onTap:()=>context.read<ScanCubit>().captureDocumentPage(fromCamera:true))
+            else
             Row(
               children: [
                 Expanded(
@@ -165,11 +207,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-            if (state.extractedText.trim().isNotEmpty) ...[
-              const SizedBox(height: AppSpacing.lg),
-              _readerWorkstation(state),
+
             ],
-            if (state.uploading) ...[
+            if (state.uploading || state.phase == ScanPhase.processing) ...[
               const SizedBox(height: AppSpacing.md),
               BaseerCard(
                 child: Column(
@@ -188,7 +228,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             state.phase == ScanPhase.processing
                                 ? 'processing_file'.tr()
                                 : 'uploading_media'.tr(),
-                            style: AppTypography.label.copyWith(color: AppColors.textHi),
+                            style: AppTypography.label.copyWith(color: AppColors.textHiOf(context)),
                           ),
                         ),
                         Text(
@@ -204,6 +244,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ],
             const SizedBox(height: AppSpacing.lg),
+            if(!AppConfig.localMedia)...[
             BaseerSectionHeader(
               title: 'file_history'.tr(),
               icon: Icons.history_rounded,
@@ -224,55 +265,80 @@ class _HomeScreenState extends State<HomeScreen> {
               for (final file in state.recent.take(4)) _fileTile(file),
             const SizedBox(height: 12),
             _quotaCard(),
+            ],
           ],
         ),
       ),
     );
   }
 
-  /// Welcome plus what Baseer can do by voice, so the first thing a user hears on
-  /// this screen is the capability list rather than a quota number.
-  Widget _heroCard() => BaseerCard(
-        padding: EdgeInsets.zero,
-        glow: AppColors.cyan,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            ClipRRect(
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(AppSpacing.radius)),
-              child: const WaveHeaderGraphic(height: 84),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'app_name'.tr(),
-                    style: AppTypography.display.copyWith(color: AppColors.textHi),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'home_hero_subtitle'.tr(),
-                    style: AppTypography.body.copyWith(color: AppColors.textMid),
-                  ),
-                  const SizedBox(height: 14),
-                  const Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      BaseerPill(label: 'ارفع ملف', icon: Icons.upload_file_outlined),
-                      BaseerPill(label: 'اقرأ المستند', icon: Icons.volume_up_outlined),
-                      BaseerPill(label: 'لخّص', icon: Icons.summarize_outlined),
-                      BaseerPill(label: 'اسأل أي سؤال', icon: Icons.question_answer_outlined),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
+  Widget _heroCard() => ClipRRect(
+    borderRadius: BorderRadius.circular(30),
+    child: ColoredBox(color: const Color(0xFF180F22), child: Column(children: [
+      SizedBox(height: 150, width: double.infinity, child: Image.asset(
+        'assets/images/sight.jpg', fit: BoxFit.contain, excludeFromSemantics: true)),
+      Padding(padding: const EdgeInsets.fromLTRB(18, 0, 18, 20), child: Column(children: [
+        Semantics(header:true, child: Text('home_intro'.tr(), textAlign: TextAlign.center,
+          style: AppTypography.title.copyWith(color: Colors.white))),
+        const SizedBox(height: 4),
+        Text('voice_examples'.tr(), textAlign: TextAlign.center,
+          style: AppTypography.bodySmall.copyWith(color: AppColors.ice)),
+      ])),
+    ])),
+  );
+
+  Widget _actions() {
+    final scan = context.read<ScanCubit>();
+    final cards = <Widget>[
+      if (widget.startWalking != null)
+        _action('walking_mode', 'walk_start', Icons.directions_walk_rounded,
+          AppColors.emerald, widget.startWalking!),
+      _action('capture_photo','guided_camera',Icons.photo_camera_rounded,
+        AppColors.cyan, () => scan.captureDocumentPage(fromCamera:true)),
+      _action('book_open','book_limits',Icons.auto_stories_rounded,
+        const Color(0xFFFFB8D7), () => scan.pickAndUpload(ScannedFileType.pdf)),
+      _action('scan_image_ocr','from_gallery',Icons.collections_rounded,
+        const Color(0xFFFFD092), () => scan.captureDocumentPage(fromCamera:false)),
+    ];
+    return LayoutBuilder(builder:(context,box){
+      final two = box.maxWidth >= 320 && MediaQuery.textScalerOf(context).scale(16) <= 21;
+      return Column(children:[
+        for (int i=0; i<cards.length; i+=two?2:1)
+          Padding(padding: EdgeInsets.only(top:i==0?0:12),child:IntrinsicHeight(child:Row(
+            crossAxisAlignment:CrossAxisAlignment.stretch, children:[
+              Expanded(child:cards[i]),
+              if(two && i+1<cards.length)...[const SizedBox(width:12),Expanded(child:cards[i+1])],
+            ]))),
+      ]);
+    });
+  }
+
+  Widget _action(String title, String detail, IconData icon, Color face, VoidCallback tap) {
+    final label = title.tr();
+    final hint = detail.tr();
+    void activate() {
+      if (title == 'walking_mode') {
+        tap(); // The live session makes its own confirmation.
+      } else {
+        speakControl(label, action: tap);
+      }
+    }
+    return Semantics(button:true, container:true, excludeSemantics:true,
+      label:label, hint:hint, onTap:activate,
+      child: Material(color: face, borderRadius: BorderRadius.circular(26),
+        clipBehavior: Clip.antiAlias, child: InkWell(onTap:activate,
+          child: Padding(padding: const EdgeInsets.all(16), child: Column(
+            crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+                Icon(icon,size:34,color:AppColors.bg),
+                const CircleAvatar(radius:16,backgroundColor:Color(0x33FFFFFF),
+                  child:Icon(Icons.arrow_forward_rounded,size:20,color:AppColors.bg)),
+              ]),
+              const SizedBox(height:16),
+              Text(label,style:AppTypography.section.copyWith(color:AppColors.bg)),
+              Text(hint,style:AppTypography.bodySmall.copyWith(color:AppColors.surfaceHigh)),
+            ])))));
+  }
 
   Widget _compactTile({
     required String title,
@@ -292,11 +358,11 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             BaseerIconBadge(icon: icon, color: color, size: 44),
             const SizedBox(height: 12),
-            Text(title, style: AppTypography.label.copyWith(color: AppColors.textHi)),
+            Text(title, style: AppTypography.label.copyWith(color: AppColors.textHiOf(context))),
             const SizedBox(height: 4),
             Text(
               subtitle,
-              style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
+              style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context)),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -326,8 +392,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      state.activeFile?.name ?? 'extracted_text'.tr(),
-                      style: AppTypography.section.copyWith(color: AppColors.textHi),
+                      state.activeFile?.name ?? (state.name.isEmpty?'extracted_text'.tr():state.name),
+                      style: AppTypography.section.copyWith(color: AppColors.textHiOf(context)),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -335,7 +401,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       state.reading ? 'reading_now'.tr() : 'read_aloud'.tr(),
                       style: AppTypography.bodySmall.copyWith(
-                        color: state.reading ? AppColors.emerald : AppColors.textLow,
+                        color: state.reading ? AppColors.emerald : AppColors.textLowOf(context),
                       ),
                     ),
                   ],
@@ -353,6 +419,16 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
           const SizedBox(height: 18),
+          if(state.needsOcr && !state.working)...[
+            Text('book_cloud'.tr(args:['${state.pageTexts.where((p)=>p.isEmpty).length}'])),
+            OutlinedButton.icon(onPressed:context.read<ScanCubit>().prepareBook,
+              icon:const Icon(Icons.cloud_upload_outlined),label:Text('book_prepare'.tr())),
+          ],
+          if(state.working)...[
+            LinearProgressIndicator(value:state.progress>0?state.progress:null),
+            OutlinedButton.icon(onPressed:context.read<ScanCubit>().stopReading,
+              icon:const Icon(Icons.stop),label:Text('cancel'.tr())),
+          ],
           // One full-width primary action, then 56dp secondaries: a screen-reader
           // user navigates this by memory, so the shape must never move around.
           BaseerPrimaryButton(
@@ -373,9 +449,11 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 12),
           if (pageCount > 1)
-            Row(
+            Flex(
+              direction:MediaQuery.sizeOf(context).width<420 || MediaQuery.textScalerOf(context).scale(16)>20 ? Axis.vertical : Axis.horizontal,
+              mainAxisSize:MainAxisSize.min,
               children: [
-                Expanded(
+                Flexible(
                   child: BaseerPrimaryButton(
                     label: 'previous_page'.tr(),
                     icon: Icons.chevron_left_rounded,
@@ -384,8 +462,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     onPressed: () => context.read<ScanCubit>().previousPage(),
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
+                const SizedBox(width: 12,height:12),
+                Flexible(
                   child: BaseerPrimaryButton(
                     label: 'next_page'.tr(),
                     icon: Icons.chevron_right_rounded,
@@ -411,15 +489,16 @@ class _HomeScreenState extends State<HomeScreen> {
             constraints: const BoxConstraints(maxHeight: 260),
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: AppColors.bg,
+              color: AppColors.bgOf(context),
               borderRadius: AppSpacing.cardRadius,
               border: Border.all(color: AppColors.border),
             ),
             child: SingleChildScrollView(
+              key:ValueKey(state.pageIndex),
               child: SelectableText(
-                state.extractedText,
+                state.pageTexts[state.pageIndex].isEmpty?'book_blank'.tr():state.pageTexts[state.pageIndex],
                 style: AppTypography.body.copyWith(
-                  color: AppColors.textHi,
+                  color: AppColors.textHiOf(context),
                   fontSize: 17,
                   height: 1.8,
                 ),
@@ -432,12 +511,12 @@ class _HomeScreenState extends State<HomeScreen> {
             // reads it while it is being spoken, and a helper can point at it.
             Semantics(
               liveRegion: true,
-              label: '${'summary_title'.tr()}: ${state.summary}',
+              container: true,
               child: Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceHigh,
+                  color: AppColors.surfaceHighOf(context),
                   borderRadius: AppSpacing.cardRadius,
                   border: Border.all(
                     color: state.summaryActive
@@ -456,12 +535,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         Expanded(
                           child: Text(
                             'summary_title'.tr(),
-                            style: AppTypography.label.copyWith(color: AppColors.textHi),
+                            style: AppTypography.label.copyWith(color: AppColors.textHiOf(context)),
                           ),
                         ),
                         BaseerPill(
                           label: state.summaryActive ? 'مفعّل' : 'محفوظ',
-                          color: state.summaryActive ? AppColors.emerald : AppColors.textLow,
+                          color: state.summaryActive ? AppColors.emerald : AppColors.textLowOf(context),
                           icon: state.summaryActive ? Icons.volume_up_outlined : Icons.save_outlined,
                         ),
                       ],
@@ -470,7 +549,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       state.summary!,
                       style: AppTypography.body.copyWith(
-                        color: AppColors.textHi,
+                        color: AppColors.textHiOf(context),
                         fontSize: 17,
                         height: 1.8,
                       ),
@@ -481,19 +560,24 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
           const SizedBox(height: 12),
-          BaseerPrimaryButton(
-            label: 'ask_ai'.tr(),
-            icon: Icons.forum_outlined,
-            tone: BaseerButtonTone.quiet,
-            speakLabel: 'اسأل الذكاء الاصطناعي عن المستند',
-            onPressed: () {
-              final file = state.activeFile;
-              if (file == null) return;
-              Navigator.of(context).push(
-                MaterialPageRoute<String>(builder: (_) => ChatScreen(file: file)),
-              );
-            },
-          ),
+          if (pageCount>1) Text('book_voice'.tr()),
+          for(final turn in state.chat)...[
+            const Divider(),
+            SelectableText(turn,style:AppTypography.body.copyWith(color:AppColors.textHiOf(context))),
+          ],
+          OutlinedButton.icon(icon:const Icon(Icons.forum_outlined),label:Text('ask_ai'.tr()),
+            onPressed:state.working?null:()async{
+              final scan=context.read<ScanCubit>();
+              final pages=scan.state.pageTexts;
+              var value='';
+              final question=await showDialog<String>(context:context,builder:(dialog)=>AlertDialog(
+                title:Text('ask_ai'.tr()),scrollable:true,
+                content:TextField(autofocus:true,maxLength:500,decoration:InputDecoration(labelText:'book_question'.tr()),
+                  onChanged:(text)=>value=text,onSubmitted:(text)=>Navigator.pop(dialog,text)),
+                actions:[TextButton(onPressed:()=>Navigator.pop(dialog),child:Text('cancel'.tr())),
+                  FilledButton(onPressed:()=>Navigator.pop(dialog,value),child:Text('ask_ai'.tr()))]));
+              if(mounted && question!=null && identical(pages,scan.state.pageTexts))await scan.answerAboutDocument(question);
+            }),
         ],
       ),
     );
@@ -514,7 +598,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     Expanded(
                       child: Text(
                         'daily_quotes'.tr(),
-                        style: AppTypography.label.copyWith(color: AppColors.textMid),
+                        style: AppTypography.label.copyWith(color: AppColors.textMidOf(context)),
                       ),
                     ),
                     BaseerPill(
@@ -562,12 +646,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     file.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AppTypography.label.copyWith(color: AppColors.textHi),
+                    style: AppTypography.label.copyWith(color: AppColors.textHiOf(context)),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     '${file.pages} ${'of'.tr()} ${'pages'.tr()} · ${file.sizeLabel}',
-                    style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
+                    style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context)),
                   ),
                 ],
               ),

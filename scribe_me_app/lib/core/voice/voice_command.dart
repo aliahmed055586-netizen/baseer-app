@@ -78,12 +78,12 @@ class AppVoiceParser {
   /// then stop/resume, and anything left is a question.
   static const Map<VoiceCommandType, List<String>> phrases = {
     VoiceCommandType.goHome: [
-      'روح الرئيسية', 'افتح الهوم', 'الصفحة الرئيسية', 'الرئيسية', 'الهوم', 'home',
+      'ارجع للرئيسية', 'افتح الرئيسية', 'وديني للرئيسية', 'رجعني للرئيسية', 'روح الرئيسية', 'افتح الهوم', 'الصفحة الرئيسية', 'الرئيسية', 'الهوم', 'home',
       'go home', 'main screen',
     ],
     VoiceCommandType.goLive: [
       'افتح الكاميرا المباشرة', 'الكاميرا المباشرة', 'جو لايف', 'المساعد المباشر',
-      'افتح المساعد المباشر', 'go live', 'live assist',
+      'شغل المساعد', 'افتح اللايف', 'شغل الكاميرا المباشرة', 'افتح المساعد المباشر', 'go live', 'live assist',
     ],
     VoiceCommandType.goScan: [
       'افتح المسح', 'صور واقرأ', 'صور و اقرا', 'قراءة صورة', 'افتح الكاميرا', 'المسح',
@@ -93,16 +93,16 @@ class AppVoiceParser {
       'افتح الملفات', 'السجل', 'المستندات', 'الملفات', 'سجل الملفات', 'history',
       'file history', 'documents',
     ],
-    VoiceCommandType.goSettings: ['افتح الإعدادات', 'الإعدادات', 'settings', 'افتح الاعدادات'],
-    VoiceCommandType.goProfile: ['افتح حسابي', 'حسابي', 'الملف الشخصي', 'profile'],
+    VoiceCommandType.goSettings: ['وديني للاعدادات', 'افتح الإعدادات', 'الإعدادات', 'settings', 'افتح الاعدادات'],
+    VoiceCommandType.goProfile: ['وديني لحسابي', 'افتح حسابي', 'حسابي', 'الملف الشخصي', 'profile'],
     VoiceCommandType.pickDocument: [
-      'ارفع ملف', 'ارفع مستند', 'اختر ملف', 'اختر مستند', 'افتح مستند', 'اختر pdf',
+      'افتح كتاب', 'افتح الكتاب', 'اختار كتاب', 'افتح ملف', 'اختار ملف', 'افتحلي ملف', 'ارفع ملف', 'ارفع مستند', 'اختر ملف', 'اختر مستند', 'افتح مستند', 'اختر pdf',
       'ارفع pdf', 'pick file', 'open document',
     ],
-    VoiceCommandType.pickImage: ['ارفع صورة', 'اختر صورة', 'افتح الصورة', 'صور', 'pick image'],
+    VoiceCommandType.pickImage: ['اختار صورة', 'اختار صوره من المعرض', 'ارفع صورة', 'اختر صورة', 'افتح الصورة', 'صور', 'pick image'],
     VoiceCommandType.read: [
       'اقرأ المستند', 'اقرأ الملف', 'ابدأ القراءة', 'اقرأ النص', 'اقرأ', 'اقرا',
-      'اقرالي', 'اقرألي', 'اقرأ لي', 'كمل قراءة', 'اقرا لي',
+      'اقرا لي', 'اقريلي', 'اقراهولي', 'اقراهالي', 'اقرالي', 'اقرألي', 'اقرأ لي', 'كمل قراءة', 'اقرا لي',
       'read the document', 'start reading', 'read it',
     ],
     VoiceCommandType.summarize: [
@@ -110,9 +110,9 @@ class AppVoiceParser {
       'لخص المستند', 'لخّص المستند', 'ملخص', ' الملخص', 'قولي الملخص', 'قوللي الملخص',
       'تلخيص', 'لخصه', 'summarize', 'summarise', 'summary',
     ],
-    VoiceCommandType.nextPage: ['الصفحة التالية', 'التالي', 'الصفحه التاليه', 'next page'],
+    VoiceCommandType.nextPage: ['الصفحة اللي بعديها', 'الصفحة اللي بعدها', 'الصفحة الجاية', 'الصفحة التالية', 'التالي', 'الصفحه التاليه', 'next page'],
     VoiceCommandType.previousPage: [
-      'الصفحة السابقة', 'السابق', 'الصفحه السابقه', 'previous page',
+      'الصفحة اللي قبلها', 'الصفحة اللي فاتت', 'الصفحة السابقة', 'السابق', 'الصفحه السابقه', 'previous page',
     ],
     VoiceCommandType.stop: [
       'توقف', 'وقف', 'اسكت', 'قف', 'ستوب', 'اهدأ', 'بس', 'stop', 'quiet', 'silence',
@@ -120,35 +120,49 @@ class AppVoiceParser {
     VoiceCommandType.resume: ['كمل', 'استمر', 'تابع', 'رجع', 'continue', 'resume'],
   };
 
-  /// True when [text] contains [phrase] as a whole word-ish unit, so "من فضلك
-  /// روح الرئيسية" matches without "الرئيسية" alone swallowing the phrase.
-  static bool _matches(String text, String phrase) {
-    final needle = VoiceIntentParser.normalize(phrase);
-    if (needle.isEmpty) return false;
-    return text == needle ||
-        text.startsWith('$needle ') ||
-        text.endsWith(' $needle') ||
-        text.contains(' $needle ');
-  }
+  // Precompute once rather than re-normalising and sorting every phrase
+  // on the UI isolate after each recognition result.
+  static final _commands = {
+    for (final entry in phrases.entries)
+      entry.key: entry.value.map(VoiceIntentParser.normalize).toSet().toList()
+        ..sort((a, b) => b.length.compareTo(a.length)),
+  };
 
   /// Longest phrases win: "الصفحة التالية" must not be read as a bare "التالي"
   /// match against a different command, and "افتح الكاميرا المباشرة" must beat
   /// "افتح الكاميرا" (scan).
+  /// Physical pages are one-based. -1 denotes the last page, not an index.
+  static int? pageNumber(String transcript){
+    final text=VoiceIntentParser.withoutWake(transcript).replaceAllMapped(RegExp('[٠-٩]'),(m)=>'${m[0]!.codeUnitAt(0)-0x660}');
+    final command=text.replaceFirst(RegExp(r'^(?:روح|روحلي|افتح|اقرا|اقرالي|انتقل|go to|read) (?:الي |ل)?'),'');
+    if(['اخر صفحه','الصفحه الاخيره','last page'].contains(command))return -1;
+    if(['اول صفحه','first page'].contains(command))return 1;
+    final match=RegExp(r'^(?:الصفحه|لصفحه|صفحه|page) (?:رقم )?(.+)$').firstMatch(command);
+    if(match==null)return null;
+    final number=match.group(1)!;
+    if(RegExp(r'^\d{1,6}$').hasMatch(number))return int.parse(number);
+    const words={'الاولي':1,'واحد':1,'التانيه':2,'الثانيه':2,'اتنين':2,'التالته':3,'الثالثه':3,'تلاته':3,
+      'الرابعه':4,'اربعه':4,'الخامسه':5,'خمسه':5,'السادسه':6,'سته':6,'السابعه':7,'سبعه':7,
+      'التامنه':8,'الثامنه':8,'تمانيه':8,'التاسعه':9,'تسعه':9,'العاشره':10,'عشره':10};
+    return words[number];
+  }
+
+  static bool prepareBook(String transcript)=>const ['جهز الكتاب كامل','جهز الكتاب','جهز المستند كامل','prepare book'].contains(VoiceIntentParser.withoutWake(transcript));
+
   static VoiceCommand parse(String transcript) {
     final text = VoiceIntentParser.normalize(transcript);
     if (text.isEmpty) {
       return VoiceCommand(type: VoiceCommandType.question, transcript: transcript);
     }
 
+    if(pageNumber(text)!=null || prepareBook(text))return VoiceCommand(type:VoiceCommandType.read, transcript:transcript);
     // Command-priority order matters more than phrase length for the ambiguous
     // pairs, so the table order is the order of precedence.
-    for (final entry in phrases.entries) {
-      // Within a command, the longest phrase is the most specific.
-      final sorted = [...entry.value]
-        ..sort((a, b) => VoiceIntentParser.normalize(b).length -
-            VoiceIntentParser.normalize(a).length);
-      for (final phrase in sorted) {
-        if (_matches(text, phrase)) {
+    final padded = ' $text ';
+    for (final entry in _commands.entries) {
+      if (entry.key == VoiceCommandType.stop && !VoiceIntentParser.isUrgentStop(text)) continue;
+      for (final phrase in entry.value) {
+        if (padded.contains(' $phrase ')) {
           return VoiceCommand(type: entry.key, transcript: transcript);
         }
       }

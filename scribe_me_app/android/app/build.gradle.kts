@@ -1,10 +1,12 @@
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
-    // NOTE: `kotlin-android` is deliberately absent — this Flutter/AGP combination applies
-    // the Kotlin plugin itself, and declaring it again makes the Gradle script fail to compile.
+    id("org.jetbrains.kotlin.android")
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Test builds can coexist with the original app, even with another signing key.
+val plusPreview = providers.gradleProperty("baseerPlus").orNull == "true"
 
 android {
     namespace = "com.scribe_me.app"
@@ -18,6 +20,10 @@ android {
 
     defaultConfig {
         applicationId = "com.scribe_me.app"
+        if (plusPreview) applicationIdSuffix = ".live143"
+        manifestPlaceholders["launcherName"] = "Baseer"
+        manifestPlaceholders["launcherIcon"] = if (plusPreview) "@mipmap/baseer_plus" else "@mipmap/ic_launcher"
+        manifestPlaceholders["roundLauncherIcon"] = if (plusPreview) "@mipmap/baseer_plus" else "@mipmap/ic_launcher_round"
         minSdk = 29          // typed foreground services (mic / mediaProjection)
         targetSdk = 36
         versionCode = flutter.versionCode
@@ -82,4 +88,6 @@ flutter {
 dependencies {
     // Used by the host activity: ContextCompat / ActivityCompat / NotificationCompat.
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("com.google.mlkit:object-detection:17.0.2")
 }

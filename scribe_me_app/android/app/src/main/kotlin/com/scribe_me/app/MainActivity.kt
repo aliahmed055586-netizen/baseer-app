@@ -1,6 +1,8 @@
 package com.scribe_me.app
 
 import android.Manifest
+import android.media.projection.MediaProjectionManager
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -62,6 +64,27 @@ class MainActivity : FlutterFragmentActivity() {
 
     private val scoRouter: LegacyBluetoothScoRouter by lazy { LegacyBluetoothScoRouter(this) }
 
+    private val contactsWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var pendingProjection: Boolean? = null
+    private val projectionRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { response ->
+        val automatic = pendingProjection ?: return@registerForActivityResult
+        pendingProjection = null
+        val data = response.data
+        if (response.resultCode == RESULT_OK && data != null) {
+            ScreenCaptureService.start(this, data, automatic)
+        } else ScreenCaptureService.channel?.invokeMethod("ended", false)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ScreenCaptureService.hostVisible = true
+        if (ScreenCaptureService.isRunning) ScreenCaptureService.channel?.invokeMethod("hostVisible", null)
+    }
+    override fun onStop() {
+        ScreenCaptureService.hostVisible = false
+        super.onStop()
+    }
+
     private var pendingCameraResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,9 +98,16 @@ class MainActivity : FlutterFragmentActivity() {
         handleSendIntent(intent)
     }
 
+    private var liveOutput: LiveAudioOutput? = null
+    private var previewProcessor: PreviewProcessor? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        liveOutput?.dispose()
+        liveOutput = LiveAudioOutput(messenger)
+        previewProcessor?.dispose()
+        previewProcessor = PreviewProcessor(messenger)
 
         MethodChannel(messenger, CHANNEL_PDF).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -119,6 +149,21 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(copy)
                 }
                 else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(messenger, "baseer/files", io.flutter.plugin.common.StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue()).setMethodCallHandler { call, result ->
+            try {
+                val file = File(requireNotNull(call.argument<String>("path")))
+                require(file.isFile)
+                when (call.method) {
+                    "pdfText" -> result.success(LocalFiles.text(applicationContext, file))
+                    "videoFrame" -> result.success(LocalFiles.videoFrame(file, call.argument<Int>("index") ?: 0))
+                    else -> result.notImplemented()
+                }
+            } catch (_: Exception) {
+                result.error("FILE_UNREADABLE", null, null)
             }
         }
 
@@ -183,15 +228,62 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        MethodChannel(messenger, CHANNEL_SCREEN).setMethodCallHandler { call, result ->
+        MethodChannel(messenger, CHANNEL_SCREEN).also { ScreenCaptureService.channel = it }.setMethodCallHandler { call, result ->
             when (call.method) {
-                "startService" -> result.success(ScreenCaptureService.start(this))
+                "requestProjection" -> {
+                    if (pendingProjection != null || ScreenCaptureService.isRunning || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                        result.success(false)
+                    } else try {
+                        pendingProjection = call.argument<Boolean>("automatic") == true
+                        projectionRequest.launch(checkNotNull(getSystemService(MediaProjectionManager::class.java)).createScreenCaptureIntent())
+                        result.success(true)
+                    } catch (_: Exception) {
+                        pendingProjection = null
+                        result.success(false)
+                    }
+                }
+                "startService" -> result.success(false)
                 "stopService" -> {
+                    pendingProjection = null
                     ScreenCaptureService.stop(this)
                     result.success(true)
                 }
                 "isRunning" -> result.success(ScreenCaptureService.isRunning)
                 "lastError" -> result.success(ScreenCaptureService.lastError)
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(messenger, "baseer/assistant").also { AudioRecordingService.channel = it }.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "enabled" -> result.success(WhatsAppAssist.connected != null)
+                "settings" -> {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        result.success(true)
+                    } catch (_: Exception) { result.success(false) }
+                }
+                "cancel" -> { WhatsAppAssist.connected?.cancel(); result.success(true) }
+                "describe" -> result.success(ScreenCaptureService.describeNow())
+                "find", "confirm" -> {
+                    val name = call.argument<String>("name").orEmpty()
+                    val text = call.argument<String>("text").orEmpty()
+                    val phone = call.argument<String>("phone").orEmpty()
+                    val find = call.method == "find"
+                    if (!AudioRecordingService.usable(this) || ScreenCaptureService.isRunning) {
+                        result.success(null)
+                    } else contactsWorker.execute {
+                        val list = runCatching { LocalRecipients.find(applicationContext, name) }.getOrDefault(emptyList())
+                        runOnUiThread {
+                            val service = WhatsAppAssist.connected
+                            if (isDestroyed || !AudioRecordingService.usable(this) || ScreenCaptureService.isRunning) {
+                                result.success(null)
+                            } else if (find) result.success(list)
+                            else if (service == null || list.none { it["phone"] == phone && it["name"] == name }) result.success(false)
+                            else service.send(name, phone, text, list.size == 1, result)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -230,8 +322,10 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        // Meta glasses: methods + session/frames/audio_ready event channels.
-        MetaGlassesPlugin.getInstance(this, this).setupChannels(flutterEngine)
+        // The available glasses plugin renders synthetic frames, not hardware video.
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            MetaGlassesPlugin.getInstance(this, this).setupChannels(flutterEngine)
+        }
     }
 
     // ------------------------------------------------------------------ audio fx
@@ -354,6 +448,14 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        contactsWorker.shutdownNow()
+        AudioRecordingService.stop(this)
+        AudioRecordingService.channel = null
+        pendingProjection = null
+        ScreenCaptureService.stop(this)
+        ScreenCaptureService.channel = null
+        previewProcessor?.dispose()
+        liveOutput?.dispose()
         scoRouter.unregister()
         disableEchoCanceler()
         disableNoiseSuppressor()

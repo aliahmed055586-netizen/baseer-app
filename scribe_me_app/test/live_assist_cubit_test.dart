@@ -1,11 +1,13 @@
+import 'dart:async';
+import 'dart:typed_data';
 import 'dart:io';
 
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:scribe_me_app/core/config/app_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-import 'package:scribe_me_app/core/config/app_config.dart';
 import 'package:scribe_me_app/core/cubit/dev_mode_cubit.dart';
 import 'package:scribe_me_app/core/di/backend_resolver.dart';
 import 'package:scribe_me_app/core/error/failures.dart';
@@ -15,9 +17,11 @@ import 'package:scribe_me_app/core/services/chime_service.dart';
 import 'package:scribe_me_app/core/services/speech_service.dart';
 import 'package:scribe_me_app/core/services/permission_service.dart';
 import 'package:scribe_me_app/core/services/platform_bridge.dart';
-import 'package:scribe_me_app/core/services/tts_service.dart';
+import 'recording_tts.dart';
 import 'package:scribe_me_app/core/services/vision_service.dart';
+import 'package:scribe_me_app/core/services/object_search.dart';
 import 'package:scribe_me_app/core/services/frame_grabber.dart';
+import 'package:scribe_me_app/core/services/scene_monitor.dart';
 import 'package:scribe_me_app/core/storage/hive_service.dart';
 import 'package:scribe_me_app/core/storage/prefs_service.dart';
 import 'package:scribe_me_app/data/mock/mock_backend.dart';
@@ -74,6 +78,46 @@ class _GrantingPermissions implements PermissionService {
   Future<void> require(Permission permission, String message) async {}
 }
 
+class _SearchVision extends VisionService {
+  _SearchVision() : super(geminiKey: 'test-only');
+  final received = Completer<String>();
+  final response = Completer<ImageRegion?>();
+  CancelToken? token;
+  int calls = 0;
+
+  @override
+  Future<ImageRegion?> locate(Uint8List jpeg, String target, {
+    required CancelToken cancelToken, required bool prepared,
+  }) {
+    token = cancelToken;
+    calls++;
+    if (!received.isCompleted) received.complete(target);
+    return response.future;
+  }
+}
+
+class _BackupVision extends _SlowVision {
+  @override
+  bool get hasSceneProvider => true;
+  @override
+  Future<VisionDescription> localLabels(Uint8List jpeg, {required bool arabic}) async =>
+      const VisionDescription(source: VisionSource.onDevice, text: 'ظاهر في الصورة: كرسي.');
+}
+
+class _SlowVision extends VisionService {
+  final received = Completer<Uint8List>();
+  final response = Completer<VisionDescription>();
+  CancelToken? token;
+
+  @override
+  Future<VisionDescription> describe(Uint8List jpeg, {required bool arabic,
+      bool walking = false, bool prepared=false, bool concise=false, CancelToken? cancelToken}) {
+    token = cancelToken;
+    if (!received.isCompleted) received.complete(jpeg);
+    return response.future;
+  }
+}
+
 /// Same local simulation, but the realtime-token endpoint fails the way an
 /// unreachable SFU does — the case that used to leave the button on "connecting".
 class _FailingTokenBackend extends MockBackend {
@@ -105,7 +149,7 @@ Directory _scratchRoot() {
 /// Live Assist must survive everything a real phone can throw at it: a denied
 /// microphone, a foreground service the OS refuses (no RECORD_AUDIO / no screen
 /// capture consent) and an unreachable token backend. In every case the UI has to
-/// leave "connecting" — either into the simulated session or into a failure state.
+/// leave "connecting" — without claiming to see when there is no camera.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -113,11 +157,12 @@ void main() {
   late PrefsService prefs;
   late HiveService hive;
   late MockBackend backend;
-  late DevModeCubit devMode;
   late BackendResolver resolver;
   late LiveAssistRepository repo;
+  late RecordingTts tts;
 
   setUp(() async {
+    tts = RecordingTts();
     final root = _scratchRoot();
     if (!root.existsSync()) root.createSync(recursive: true);
     tempDir = Directory('${root.path}/live_assist_${DateTime.now().microsecondsSinceEpoch}')
@@ -128,10 +173,8 @@ void main() {
     hive = HiveService();
     await hive.init(path: tempDir.path);
     backend = MockBackend(hive, prefs);
-    devMode = DevModeCubit(prefs);
-    await devMode.setMode(AppMode.mock);
     // dev/prod slots point at the same mock: only the mock slot is exercised.
-    resolver = BackendResolver(mock: backend, dev: backend, prod: backend, devMode: devMode);
+    resolver = BackendResolver(backend);
     repo = LiveAssistRepository(resolver);
   });
 
@@ -144,24 +187,226 @@ void main() {
     }
   });
 
-  LiveAssistCubit buildCubit(PermissionService permissions) => LiveAssistCubit(
+  LiveAssistCubit buildCubit(PermissionService permissions, {FrameGrabber? frames, VisionService? vision}) => LiveAssistCubit(
         repo,
         prefs,
         // A real bridge with no plugins attached: every native call resolves to
         // "unavailable", which is exactly the phone-without-permission case.
         PlatformBridge(),
-        TtsService(),
+        tts,
         permissions,
-        // No camera in a unit test → the frame grabber stays unattached, so the
-        // vision loop is inert and the simulated script still narrates.
-        VisionService(),
-        FrameGrabber(),
+        vision ?? VisionService(geminiKey: 'test-only'),
+        frames ?? FrameGrabber(),
         ChimeService(),
         SpeechService(),
         VibrationService(),
       );
 
-  test('microphone denied + native services refused → live simulated session, not a hang',
+  test('spoken description switches cancel automatic uploads until resumed', () async {
+    final cubit = buildCubit(const _GrantingPermissions());
+    addTearDown(cubit.close);
+    expect(cubit.state.descriptionMode, DescriptionMode.concise);
+    await cubit.submitSpokenQuery('يا بصير وصف تفاعلي');
+    await cubit.startSession();
+    expect(cubit.state.narrationPaused, isTrue);
+    await cubit.submitSpokenQuery('وصف تفصيلي');
+    expect(cubit.state.descriptionMode, DescriptionMode.detailed);
+    expect(cubit.state.narrationPaused, isFalse);
+    await cubit.submitSpokenQuery('وصف تفاعلي');
+    await cubit.resumeNarration();
+    expect(cubit.state.descriptionMode, DescriptionMode.concise);
+    await cubit.toggleWalkingMode();
+    await cubit.submitSpokenQuery('وصف تفاعلي');
+    expect(cubit.state.walkingMode, isTrue);
+    expect(cubit.state.narrationPaused, isFalse);
+  });
+
+  test('walking mode does not claim to be active without vision', () async {
+    final cubit = buildCubit(const _GrantingPermissions(),
+        vision: VisionService(apiKey: '', geminiKey: ''));
+    addTearDown(cubit.close);
+    await cubit.toggleWalkingMode();
+    expect(cubit.state.walkingMode, isFalse);
+    expect(cubit.state.notice, 'walking_unavailable');
+  });
+
+  test('stored demo flags cannot change the build environment', () async {
+    await prefs.setServerMode('mock');
+    await prefs.setDevModeActive(true);
+    final mode = DevModeCubit(prefs);
+    addTearDown(mode.close);
+    expect(mode.state.mode, AppConfig.mode);
+    if (!AppConfig.demo) {
+      expect(mode.state.active, isFalse);
+      expect(mode.unlock(AppConfig.devConsolePin), isFalse);
+    }
+  });
+
+  test('preview flicker does not restart the unclear audio loop', () async {
+    final cubit = buildCubit(const _GrantingPermissions());
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    for (var i = 0; i < 3; i++) {
+      cubit.sceneEvent(SceneEvent.obscured);
+      await Future<void>.delayed(Duration.zero);
+      cubit.sceneEvent(SceneEvent.restored);
+    }
+    expect(tts.arabic.where((line) => line.contains('الصورة مش واضحة')).length, lessThanOrEqualTo(1));
+    expect(cubit.state.notice, isNull);
+  });
+
+  test('automatic description can recover locally before a stalled remote reply', () async {
+    final frames = FrameGrabber();
+    final vision = _BackupVision();
+    final cubit = buildCubit(const _GrantingPermissions(), frames: frames, vision: vision);
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    frames.attach(() async => Uint8List.fromList([1, 2, 3]));
+    final response = cubit.stream.firstWhere((s) => s.beats.isNotEmpty);
+    cubit.cameraReady();
+    final result = await response.timeout(const Duration(seconds: 4));
+    expect(result.beats.last.source, 'onDevice');
+    vision.response.complete(const VisionDescription(source: VisionSource.remote, text: 'late'));
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.beats.last.text, contains('كرسي'));
+  });
+
+  test('generic unclear reply is not treated as a successful description', () async {
+    final frames = FrameGrabber();
+    final vision = _SlowVision();
+    final cubit = buildCubit(const _GrantingPermissions(), frames: frames, vision: vision);
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    frames.attach(() async => Uint8List.fromList([1,2,3]));
+    cubit.cameraReady();
+    await vision.received.future;
+    vision.response.complete(const VisionDescription(source: VisionSource.remote, text: 'الصورة مش واضحة.'));
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.notice, 'vision_no_labels');
+    expect(cubit.state.beats, isEmpty);
+    expect(tts.arabic, isNot(contains('الصورة مش واضحة.')));
+  });
+
+  test('lost camera produces only an unavailable notice', () async {
+    final cubit = buildCubit(const _GrantingPermissions(), frames: FrameGrabber());
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    cubit.cameraUnavailable();
+    expect(cubit.state.notice, 'camera_unavailable');
+    expect(cubit.state.beats, isEmpty);
+  });
+
+  test('ready camera sends its actual frame immediately; pause rejects the late answer', () async {
+    final frames = FrameGrabber();
+    final vision = _SlowVision();
+    final cubit = buildCubit(const _GrantingPermissions(), frames: frames, vision: vision);
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    final photo = Uint8List.fromList([1, 2, 3]);
+    frames.attach(() async => photo);
+    cubit.cameraReady();
+    expect(await vision.received.future.timeout(const Duration(milliseconds: 500)), same(photo));
+    await cubit.pauseNarration();
+    expect(vision.token!.isCancelled, isTrue);
+    vision.response.complete(const VisionDescription(source: VisionSource.remote, text: 'late'));
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.beats, isEmpty);
+  });
+
+  for(final event in [SceneEvent.changed, SceneEvent.obscured]) {
+    test('preview $event cancels analysis and drops an old scene', () async {
+      final frames = FrameGrabber();
+      final vision = _SlowVision();
+      final cubit = buildCubit(const _GrantingPermissions(), frames: frames, vision: vision);
+      addTearDown(cubit.close);
+      await cubit.startSession();
+      frames.attach(() async=>Uint8List.fromList([1,2,3]),detail:() async=>null);
+      cubit.cameraReady();
+      await vision.received.future.timeout(const Duration(milliseconds:500));
+      cubit.sceneEvent(event);
+      expect(vision.token!.isCancelled,isTrue);
+      vision.response.complete(const VisionDescription(source:VisionSource.remote,text:'old'));
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.beats,isEmpty);
+      if(event==SceneEvent.obscured) expect(cubit.state.notice,'scene_obscured');
+    });
+  }
+
+  test('stopping search cancels the request and drops a late match', () async {
+    final frames = FrameGrabber();
+    final vision = _SearchVision();
+    final cubit = buildCubit(const _GrantingPermissions(), frames:frames, vision:vision);
+    addTearDown(cubit.close);
+    await cubit.submitSpokenQuery('دورلي على الباب');
+    expect(cubit.state.searchTarget,'الباب');
+    frames.attach(() async => Uint8List.fromList([1]));
+    cubit.cameraReady();
+    expect(await vision.received.future.timeout(const Duration(seconds:1)), 'الباب');
+    await cubit.submitSpokenQuery('توقف');
+    expect(vision.token!.isCancelled,isTrue);
+    vision.response.complete(ImageRegion.left);
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.searchTarget,isEmpty);
+    expect(cubit.state.narrationPaused,isTrue);
+    expect(cubit.state.beats,isEmpty);
+  });
+
+  test('search samples two frames then pauses without a generic description', () async {
+    final frames = FrameGrabber();
+    final vision = _SearchVision();
+    final cubit = buildCubit(const _GrantingPermissions(), frames:frames, vision:vision);
+    addTearDown(cubit.close);
+    await cubit.startSession();
+    await cubit.submitSpokenQuery('فين الكرسي؟');
+    var captures = 0;
+    frames.attach(() async => Uint8List.fromList([++captures]));
+    final finished = cubit.stream.firstWhere((s) => s.narrationPaused);
+    vision.response.complete(ImageRegion.center);
+    cubit.cameraReady();
+    final result = await finished.timeout(const Duration(seconds:4));
+    expect(captures,2);
+    expect(vision.calls,2);
+    expect(result.beats.single.source,'find');
+    expect(result.searchTarget,isEmpty);
+  });
+
+  test('without remote vision, finding cannot open the camera', () async {
+    final cubit = buildCubit(const _GrantingPermissions(),
+        vision: VisionService(apiKey:'',geminiKey:''));
+    addTearDown(cubit.close);
+    await cubit.submitSpokenQuery('فين الباب؟');
+    expect(cubit.state.isLive,isFalse);
+    expect(cubit.state.notice,'find_offline');
+  });
+
+  test('concurrent readers share one shot, detached results cannot escape', () async {
+    final frames = FrameGrabber();
+    final shot = Completer<Uint8List?>();
+    var captures = 0;
+    frames.attach(() { captures++; return shot.future; });
+    final a = frames.grab();
+    final b = frames.grab();
+    frames.detach();
+    frames.attach(() async => Uint8List.fromList([9]));
+    shot.complete(Uint8List.fromList([8]));
+    expect(await a, isNull);
+    expect(await b, isNull);
+    expect(captures, 1);
+    expect(await frames.grab(), [9]);
+  });
+
+  test('ending during startup cannot resurrect the session', () async {
+    final cubit = buildCubit(const _GrantingPermissions());
+    addTearDown(cubit.close);
+    final start = cubit.startSession();
+    await cubit.endSession();
+    await start;
+    expect(cubit.state.stage, LiveStage.ended);
+    expect(cubit.state.listening, isFalse);
+    expect(cubit.state.beats, isEmpty);
+  });
+
+  test('microphone denied does not block camera analysis',
       () async {
     final cubit = buildCubit(const _DenyingPermissions());
     addTearDown(cubit.close);
@@ -229,7 +474,7 @@ void main() {
     expect(cubit.state.notice, 'live_assist_microphone_unavailable');
   });
 
-  test('screen share falls back to the simulated stream when the OS refuses the service',
+  test('unsupported screen share never claims to be streaming',
       () async {
     final cubit = buildCubit(const _GrantingPermissions());
     addTearDown(cubit.close);
@@ -237,13 +482,11 @@ void main() {
     await cubit.startSession(screenShare: true);
 
     expect(cubit.state.stage, LiveStage.live);
-    expect(cubit.state.screenSharing, isTrue);
-    expect(cubit.state.notice, 'live_assist_screen_share_simulated');
-
-    // Turning it off clears the notice again.
+    expect(cubit.state.screenSharing, isFalse);
+    expect(cubit.state.notice, 'live_feature_unavailable');
     await cubit.toggleScreenShare();
     expect(cubit.state.screenSharing, isFalse);
-    expect(cubit.state.notice, isNull);
+    expect(cubit.state.notice, 'live_feature_unavailable');
   });
 
   test('granted microphone gives a live session with the mic on', () async {
@@ -257,17 +500,17 @@ void main() {
     expect(cubit.state.notice, isNull);
   });
 
-  test('unreachable token backend surfaces a failure instead of staying on "connecting"',
+  test('phone camera does not require a LiveKit token',
       () async {
     final failing = _FailingTokenBackend(hive, prefs);
     final failingRepo = LiveAssistRepository(
-      BackendResolver(mock: failing, dev: failing, prod: failing, devMode: devMode),
+      BackendResolver(failing),
     );
     final cubit = LiveAssistCubit(
       failingRepo,
       prefs,
       PlatformBridge(),
-      TtsService(),
+      tts,
       const _GrantingPermissions(),
       VisionService(),
       FrameGrabber(),
@@ -282,8 +525,9 @@ void main() {
           onTimeout: () => fail('startSession never completed — the UI would hang'),
         );
 
-    expect(cubit.state.stage, LiveStage.failed);
-    expect(cubit.state.failure, isNotNull);
+    expect(cubit.state.stage, LiveStage.live);
+    expect(cubit.state.failure, isNull);
+    expect(cubit.state.beats, isEmpty);
   });
 
   test('Walking Mode toggles on and off with the Arabic confirmation spoken', () async {
@@ -297,36 +541,29 @@ void main() {
     expect(cubit.state.walkingMode, isTrue);
     // The user is not looking at the screen: the mode must announce itself, in
     // Arabic, through the same speech path as the narration.
-    final onLines = AppLogger.instance.lines.where((line) => line.contains('speak[')).toList();
-    expect(
-      onLines.any((line) => line.contains('شغلتلك وضع المشي')),
-      isTrue,
-      reason: 'confirmation should be spoken when Walking Mode is enabled: $onLines',
-    );
-    expect(onLines.last, contains('speak[ar'));
+    expect(cubit.state.isLive, isTrue);
+    expect(tts.arabic.single, contains('شغلتلك وضع المشي'));
 
     await cubit.toggleWalkingMode();
     await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(cubit.state.walkingMode, isFalse);
-    expect(
-      AppLogger.instance.lines.any((line) => line.contains('وقفت وضع المشي')),
-      isTrue,
-    );
+    expect(tts.arabic.last, contains('وقفت وضع المشي'));
   });
 
-  test('Walking Mode survives a session and does not disturb the session state',
+  test('Walking Mode resumes a paused session and resets on end',
       () async {
     final cubit = buildCubit(const _GrantingPermissions());
     addTearDown(cubit.close);
 
     await cubit.startSession();
+    await cubit.pauseNarration();
     await cubit.toggleWalkingMode();
+    expect(cubit.state.narrationPaused, isFalse);
     expect(cubit.state.walkingMode, isTrue);
     expect(cubit.state.stage, LiveStage.live);
 
     await cubit.endSession();
     expect(cubit.state.stage, LiveStage.ended);
-    // Ending a session must not crash with the faster loop running.
-    expect(cubit.state.walkingMode, isTrue);
+    expect(cubit.state.walkingMode, isFalse);
   });
 }

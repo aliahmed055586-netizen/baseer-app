@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://wemtxyhftgdcpdnikxkg.supabase.co; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>بصير | حسابي</title>
+<style>body{background:#10192c;color:white;font:1.25rem/1.7 system-ui;margin:12vh auto;padding:1rem;max-width:28rem}h1{color:#76ebd0}input,button{display:block;box-sizing:border-box;width:100%;padding:.7rem;border:0;border-radius:.6rem;margin:.6rem 0;font:inherit}button{background:#76ebd0;color:#10192c}</style>
+<h1>بصير</h1><p role="status" id="message">إدارة الحساب من تطبيق بصير.</p>
+<form hidden><label>كلمة السر الجديدة (٨ أحرف على الأقل)<input type="password" dir="ltr" required autocomplete="new-password" minlength="8"></label><button>حفظ كلمة السر</button></form>
+<script>
+(async()=>{
+ const params=new URLSearchParams(location.hash.slice(1));
+ history.replaceState(null,'','/');
+ const text=document.querySelector('#message'), form=document.querySelector('form'), input=form.querySelector('input');
+ const token=params.get('access_token');
+ const expired='الرابط غير صالح أو انتهت صلاحيته. اطلب رابط جديد من التطبيق.';
+ if(!token){if(params.has('error'))text.textContent=expired;return;}
+ const api=async(path,method,body)=>fetch('https://wemtxyhftgdcpdnikxkg.supabase.co/auth/v1/'+path,{method,body,redirect:'error',headers:{apikey:'sb_publishable_IUOAFFUVQdq3mIWA3o2HqA_1fKqPTD0',Authorization:'Bearer '+token,'Content-Type':'application/json'}});
+ const finish=()=>{form.hidden=true;input.value='';text.textContent='تم بنجاح. ارجع لتطبيق بصير وسجّل الدخول.';api('logout?scope=local','POST').catch(()=>{});};
+ try{
+ const res=await api('user','GET');if(!res.ok){text.textContent=expired;return;}
+ if(params.get('type')!=='recovery'){finish();return;}
+ text.textContent='تغيير كلمة السر لحساب '+(await res.json()).email;
+ form.hidden=false;
+ form.onsubmit=async event=>{event.preventDefault();const button=form.querySelector('button');button.disabled=true;
+ try{const saved=await api('user','PUT',JSON.stringify({password:input.value}));if(saved.ok)finish();else text.textContent=saved.status===401?expired:'جرّب كلمة سر جديدة أقوى أو اطلب رابط جديد.';}
+ catch{text.textContent='تعذّر الاتصال. حاول مرة تانية.';}finally{button.disabled=false;}};
+ }catch{text.textContent='تعذّر الاتصال. افتح الرابط تاني من البريد.';}
+})();
+</script></html>

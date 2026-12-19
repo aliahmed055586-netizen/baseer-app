@@ -40,6 +40,12 @@ class TtsVoiceSelector {
   /// names Egyptian voices `ar-eg-x-egn-local`, `ar-eg-x-egn-network`, etc.
   static const List<String> qualityHints = ['neural', 'network', 'local', 'x-egn', 'x-egy'];
 
+  static bool _installed(Map<String, String> voice) {
+    final network = voice['network_required'] ?? voice['networkRequired'];
+    return network == 'false' || (network == null &&
+        (voice['name'] ?? '').toLowerCase().contains('local'));
+  }
+
   /// Scores one voice. Higher is better; -1 means "not Arabic".
   static int scoreVoice(Map<String, String> voice) {
     final locale = (voice['locale'] ?? voice['language'] ?? '').toLowerCase().replaceAll('_', '-');
@@ -53,6 +59,8 @@ class TtsVoiceSelector {
       score += 10;
     }
     final name = (voice['name'] ?? '').toLowerCase();
+    // The fallback must not incur a second network wait after a cloud timeout.
+    if (_installed(voice)) score += 120;
     for (var i = 0; i < qualityHints.length; i++) {
       if (name.contains(qualityHints[i])) {
         score += qualityHints.length - i; // earlier hint = better
@@ -87,6 +95,12 @@ class TtsVoiceSelector {
         final locale = (best.voice['locale'] ?? best.voice['language'] ?? 'ar')
             .toLowerCase()
             .replaceAll('_', '-');
+        // Some engines expose the Egyptian language but list only a Saudi
+        // voice. A specific, different voice must not override that dialect.
+        if (!_installed(best.voice) && !locale.startsWith('ar-eg') && languages.any((language) =>
+            '$language'.toLowerCase().replaceAll('_','-') == 'ar-eg')) {
+          return const TtsVoiceChoice(localeId: 'ar-eg', reason: 'Egyptian language installed');
+        }
         return TtsVoiceChoice(
           localeId: locale,
           voice: best.voice,

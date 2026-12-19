@@ -1,10 +1,11 @@
+import '../../../../core/cubit/ui_cubits.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 
-import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injector.dart';
 import '../../../../core/services/analytics_service.dart';
 import '../../../../core/services/tts_service.dart';
+import '../../../profile/presentation/widgets/egyptian_voice_settings_card.dart';
 import '../../../../core/storage/prefs_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/baseer_components.dart';
@@ -26,22 +27,13 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
   final _pageController = PageController();
   final _nameController = TextEditingController();
   int _step = 0;
-  String _language = 'en';
-  String _voiceId = 'v_aria';
+  String _language = getIt<PrefsService>().appLanguage;
+  String _description = getIt<PrefsService>().descriptionLanguage;
   bool _speaking = false;
 
   static const List<Map<String, String>> _languages = [
     {'code': 'en', 'label': 'English'},
     {'code': 'ar', 'label': 'العربية'},
-    {'code': 'fr', 'label': 'Français'},
-    {'code': 'es', 'label': 'Español'},
-  ];
-
-  static const List<Map<String, String>> _voices = [
-    {'id': 'v_aria', 'label': 'Aria', 'desc': 'Calm, clear, neutral accent'},
-    {'id': 'v_omar', 'label': 'Omar', 'desc': 'Warm, low pitch, Arabic' },
-    {'id': 'v_noor', 'label': 'Noor', 'desc': 'Bright, friendly, Arabic' },
-    {'id': 'v_luca', 'label': 'Luca', 'desc': 'Measured, precise, Italian accent' },
   ];
 
   @override
@@ -57,7 +49,9 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
       return;
     }
     setState(() => _step++);
-    _pageController.animateToPage(
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pageController.jumpToPage(_step);
+    } else _pageController.animateToPage(
       _step,
       duration: const Duration(milliseconds: 280),
       curve: Curves.easeOutCubic,
@@ -69,25 +63,23 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
 
   Future<void> _finish() async {
     final prefs = getIt<PrefsService>();
-    await prefs.setAppLanguage(_language);
+    await getIt<LocalizationCubit>().changeAppLanguage(_language);
+    await getIt<LocalizationCubit>().changeDescriptionLanguage(_description);
     await prefs.setPreferredName(_nameController.text.trim());
-    await prefs.setVoiceId(_voiceId);
+    await prefs.setNarrationLanguage(_description);
     await prefs.completeOnboarding();
     getIt<AnalyticsService>().track(AnalyticsService.onboardingCompleted, {
       'language': _language,
-      'voice': _voiceId,
     });
     if (!mounted) return;
     Navigator.of(context).pushNamedAndRemoveUntil('/navBar', (r) => false);
   }
 
-  Future<void> _previewVoice(String voiceId) async {
+  Future<void> _previewVoice() async {
     setState(() => _speaking = true);
-    final tts = getIt<TtsService>();
-    await tts.speak(
-      'Hello, I am your reading assistant. I will describe what is in front of you and '
-      'answer your questions.',
-      localeCode: _language,
+    await getIt<TtsService>().announce(
+      'أهلًا بيك، أنا بصير. أقدر أوصف لك اللي قدامك وأقرا لك الكلام.',
+      localeCode: 'ar',
     );
     if (mounted) setState(() => _speaking = false);
   }
@@ -111,7 +103,7 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
                         height: 4,
                         margin: const EdgeInsets.symmetric(horizontal: 3),
                         decoration: BoxDecoration(
-                          color: i <= _step ? AppColors.cyan : AppColors.surfaceHigh,
+                          color: i <= _step ? AppColors.cyan : AppColors.surfaceHighOf(context),
                           borderRadius: BorderRadius.circular(999),
                           boxShadow: i <= _step
                               ? AppColors.glow(AppColors.cyan, blur: 10, alpha: 0.35)
@@ -122,9 +114,9 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
                   const SizedBox(width: AppSpacing.sm),
                   AccessibleControl(
                     label: _step == 3 ? 'done'.tr() : 'skip'.tr(),
-                    enabled: _step == 3,
+                    enabled: true,
                     borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                    onTap: _step == 3 ? _finish : null,
+                    onTap: _finish,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: AppSpacing.touch),
                       child: Padding(
@@ -133,7 +125,7 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
                           child: Text(
                             _step == 3 ? 'done'.tr() : 'skip'.tr(),
                             style: AppTypography.label.copyWith(
-                              color: _step == 3 ? AppColors.cyan : AppColors.textLow,
+                              color: AppColors.linkOf(context),
                             ),
                           ),
                         ),
@@ -169,7 +161,7 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
                     'onboarding_step_label'
                         .tr(namedArgs: {'current': '${_step + 1}', 'total': '4'}),
                     textAlign: TextAlign.center,
-                    style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
+                    style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context)),
                   ),
                 ],
               ),
@@ -189,13 +181,13 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
           Text(
             'onboarding_welcome_title'.tr(),
             textAlign: TextAlign.center,
-            style: AppTypography.display.copyWith(color: AppColors.textHi),
+            style: AppTypography.display.copyWith(color: AppColors.textHiOf(context)),
           ),
           const SizedBox(height: AppSpacing.sm),
           Text(
             'onboarding_welcome_body'.tr(),
             textAlign: TextAlign.center,
-            style: AppTypography.body.copyWith(color: AppColors.textMid),
+            style: AppTypography.body.copyWith(color: AppColors.textMidOf(context)),
           ),
           const SizedBox(height: AppSpacing.sm),
           const WaveHeaderGraphic(height: 48),
@@ -203,7 +195,7 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
           _bullet(Icons.description_outlined, 'onboarding_feature_scan'),
           _bullet(Icons.headphones_outlined, 'onboarding_feature_live'),
           _bullet(Icons.photo_camera_outlined, 'onboarding_feature_snap'),
-          _bullet(Icons.people_outline, 'onboarding_feature_people'),
+
         ],
       );
 
@@ -212,12 +204,12 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
         children: [
           Text(
             'onboarding_choose_language_title'.tr(),
-            style: AppTypography.title.copyWith(color: AppColors.textHi),
+            style: AppTypography.title.copyWith(color: AppColors.textHiOf(context)),
           ),
           const SizedBox(height: AppSpacing.sm),
           Text(
             'onboarding_choose_language_body'.tr(),
-            style: AppTypography.body.copyWith(color: AppColors.textMid),
+            style: AppTypography.body.copyWith(color: AppColors.textMidOf(context)),
           ),
           const SizedBox(height: AppSpacing.md),
           RadioGroup<String>(
@@ -245,24 +237,24 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
             spacing: AppSpacing.sm,
             runSpacing: AppSpacing.sm,
             children: [
-              for (final language in AppConfig.aiLanguages.take(4))
+              for (final language in _languages)
                 AccessibleControl(
                   label: language['label']!,
                   role: 'خيار',
-                  selected: _language == language['code'],
+                  selected: _description == language['code'],
                   borderRadius: BorderRadius.circular(999),
-                  onTap: () => setState(() => _language = language['code']!),
+                  onTap: () => setState(() => _description = language['code']!),
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: AppSpacing.touch),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 18),
                       decoration: BoxDecoration(
-                        color: _language == language['code']
+                        color: _description == language['code']
                             ? AppColors.cyan.withValues(alpha: 0.18)
-                            : AppColors.surfaceHigh,
+                            : AppColors.surfaceHighOf(context),
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
-                          color: _language == language['code']
+                          color: _description == language['code']
                               ? AppColors.cyan
                               : AppColors.border,
                           width: 1.4,
@@ -272,9 +264,9 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
                         child: Text(
                           language['label']!,
                           style: AppTypography.label.copyWith(
-                            color: _language == language['code']
-                                ? AppColors.cyan
-                                : AppColors.textMid,
+                            color: _description == language['code']
+                                ? AppColors.linkOf(context)
+                                : AppColors.textMidOf(context),
                           ),
                         ),
                       ),
@@ -291,12 +283,12 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
         children: [
           Text(
             'onboarding_your_name_title'.tr(),
-            style: AppTypography.title.copyWith(color: AppColors.textHi),
+            style: AppTypography.title.copyWith(color: AppColors.textHiOf(context)),
           ),
           const SizedBox(height: AppSpacing.sm),
           Text(
             'onboarding_your_name_body'.tr(),
-            style: AppTypography.body.copyWith(color: AppColors.textMid),
+            style: AppTypography.body.copyWith(color: AppColors.textMidOf(context)),
           ),
           const SizedBox(height: AppSpacing.lg),
           BaseerCard(
@@ -304,7 +296,7 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
               controller: _nameController,
               textCapitalization: TextCapitalization.words,
               onChanged: (_) => setState(() {}),
-              style: AppTypography.body.copyWith(color: AppColors.textHi),
+              style: AppTypography.body.copyWith(color: AppColors.textHiOf(context)),
               decoration: InputDecoration(
                 labelText: 'your_name'.tr(),
                 prefixIcon: const Icon(Icons.person_outline),
@@ -314,7 +306,7 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
           const SizedBox(height: AppSpacing.md),
           Text(
             'onboarding_name_privacy'.tr(),
-            style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
+            style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context)),
           ),
         ],
       );
@@ -322,66 +314,13 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
   Widget _voiceStep() => ListView(
         padding: const EdgeInsets.all(AppSpacing.lg),
         children: [
-          Text(
-            'onboarding_choose_voice_title'.tr(),
-            style: AppTypography.title.copyWith(color: AppColors.textHi),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            'onboarding_choose_voice_body'.tr(),
-            style: AppTypography.body.copyWith(color: AppColors.textMid),
-          ),
+          const EgyptianVoiceSettingsCard(),
           const SizedBox(height: AppSpacing.md),
-          for (final voice in _voices)
-            BaseerCard(
-              margin: const EdgeInsets.only(bottom: AppSpacing.sm),
-              onTap: () => setState(() => _voiceId = voice['id']!),
-              borderColor: _voiceId == voice['id'] ? AppColors.emerald : AppColors.border,
-              glow: _voiceId == voice['id'] ? AppColors.emerald : null,
-              semanticLabel: '${voice['label']}، ${voice['desc']}',
-              speakLabel: '${voice['label']}، ${voice['desc']}',
-              child: Row(
-                children: [
-                  Icon(
-                    _voiceId == voice['id']
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_off,
-                    color: _voiceId == voice['id'] ? AppColors.emerald : AppColors.textLow,
-                  ),
-                  const SizedBox(width: AppSpacing.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          voice['label']!,
-                          style: AppTypography.section.copyWith(color: AppColors.textHi),
-                        ),
-                        Text(
-                          voice['desc']!,
-                          style: AppTypography.bodySmall.copyWith(color: AppColors.textLow),
-                        ),
-                      ],
-                    ),
-                  ),
-                  AccessibleControl(
-                    label: 'preview_voice'.tr(),
-                    enabled: !_speaking,
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: _speaking ? null : () => _previewVoice(voice['id']!),
-                    child: SizedBox(
-                      width: 56,
-                      height: 56,
-                      child: Icon(
-                        _speaking ? Icons.volume_up : Icons.play_circle_outline,
-                        color: _speaking ? AppColors.amber : AppColors.cyan,
-                        size: 28,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          FilledButton.icon(
+            onPressed: _speaking ? null : _previewVoice,
+            icon: const Icon(Icons.volume_up),
+            label: Text('preview_voice'.tr()),
+          ),
         ],
       );
 
@@ -395,7 +334,7 @@ class _OnboardingFlowScreenState extends State<OnboardingFlowScreen> {
             Expanded(
               child: Text(
                 key.tr(),
-                style: AppTypography.body.copyWith(color: AppColors.textHi),
+                style: AppTypography.body.copyWith(color: AppColors.textHiOf(context)),
               ),
             ),
           ],

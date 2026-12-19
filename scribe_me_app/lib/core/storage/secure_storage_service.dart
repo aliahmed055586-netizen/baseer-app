@@ -20,6 +20,8 @@ class SecureStorageService {
             );
 
   final FlutterSecureStorage _storage;
+  String namespace = '';
+  int sessionVersion = 0;
 
   static const String _kAccess = 'access_token';
   static const String _kRefresh = 'refresh_token';
@@ -39,7 +41,7 @@ class SecureStorageService {
 
   Future<String?> _read(String key) async {
     try {
-      return await _storage.read(key: key);
+      return await _storage.read(key: '$namespace$key');
     } on Object catch (e) {
       _warn('read', key, e);
       return null;
@@ -48,7 +50,7 @@ class SecureStorageService {
 
   Future<void> _write(String key, String value) async {
     try {
-      await _storage.write(key: key, value: value);
+      await _storage.write(key: '$namespace$key', value: value);
     } on Object catch (e) {
       _warn('write', key, e);
     }
@@ -56,7 +58,7 @@ class SecureStorageService {
 
   Future<void> _delete(String key) async {
     try {
-      await _storage.delete(key: key);
+      await _storage.delete(key: '$namespace$key');
     } on Object catch (e) {
       _warn('delete', key, e);
     }
@@ -109,11 +111,8 @@ class SecureStorageService {
   }) async {
     await _write(_kEmail, email);
     await _write(_kRemember, remember.toString());
-    if (remember && password != null) {
-      await _write(_kPassword, password);
-    } else {
-      await _delete(_kPassword);
-    }
+    // Remove passwords saved by older builds. Only tokens can restore a session.
+    await _delete(_kPassword);
   }
 
   Future<void> saveSessionState({
@@ -131,6 +130,12 @@ class SecureStorageService {
   Future<String?> get sessionId => _read(_kSessionId);
 
   Future<void> clearSession() async {
+    sessionVersion++;
+    await _delete(_kEmail);
+    await _delete(_kRemember);
+    await _delete(_kUserId);
+    await _delete(_kCsrf);
+    await _delete(_kPassword);
     await _delete(_kAccess);
     await _delete(_kRefresh);
     await _delete(_kAuth);

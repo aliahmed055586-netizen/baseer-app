@@ -47,10 +47,10 @@ class PrefsService {
   String get themeMode => _prefs.getString(_kThemeMode) ?? 'light';
   Future<void> setThemeMode(String value) => _prefs.setString(_kThemeMode, value);
 
-  String get appLanguage => _prefs.getString(_kAppLanguage) ?? 'en';
+  String get appLanguage => _prefs.getString(_kAppLanguage) == 'en' ? 'en' : 'ar';
   Future<void> setAppLanguage(String value) => _prefs.setString(_kAppLanguage, value);
 
-  String get descriptionLanguage => _prefs.getString(_kDescriptionLanguage) ?? 'en';
+  String get descriptionLanguage => _prefs.getString(_kDescriptionLanguage) ?? 'ar';
   Future<void> setDescriptionLanguage(String v) => _prefs.setString(_kDescriptionLanguage, v);
 
   bool get haptics => _prefs.getBool(_kHaptics) ?? true;
@@ -62,7 +62,7 @@ class PrefsService {
   bool get devModeActive => _prefs.getBool(_kDevMode) ?? false;
   Future<void> setDevModeActive(bool v) => _prefs.setBool(_kDevMode, v);
 
-  String get serverMode => _prefs.getString(_kServerMode) ?? 'mock';
+  String get serverMode => _prefs.getString(_kServerMode) ?? 'prod';
   Future<void> setServerMode(String v) => _prefs.setString(_kServerMode, v);
 
   String get cameraMode => _prefs.getString(_kCameraMode) ?? 'photo';
@@ -95,6 +95,8 @@ class PrefsService {
   bool get faceConsentGiven => flag(_kFaceConsent);
   Future<void> setFaceConsent(bool v) => setFlag(_kFaceConsent, v);
 
+  String get wakeName => _prefs.getString('assistant_wake_name') ?? 'بصير';
+  Future<void> setWakeName(String value) => _prefs.setString('assistant_wake_name', value);
   String get aiName => _prefs.getString(_kAiName) ?? 'Nova';
   Future<void> setAiName(String v) => _prefs.setString(_kAiName, v);
 
@@ -138,7 +140,9 @@ class PrefsService {
   Future<void> setVoiceUiGuidance(bool value) => _prefs.setBool(_kVoiceUiGuidance, value);
 
   /// Always-listening voice navigation across the whole app.
-  bool get globalVoice => _prefs.getBool(_kGlobalVoice) ?? true;
+  bool get globalVoice => _prefs.getBool(_kGlobalVoice) ?? false;
+  bool get saveData => _prefs.getBool('save_data') ?? false;
+  Future<void> setSaveData(bool value) => _prefs.setBool('save_data', value);
   Future<void> setGlobalVoice(bool value) => _prefs.setBool(_kGlobalVoice, value);
 
   bool get liveAssistAudioEnabled => _prefs.getBool(_kLiveAssistAudio) ?? true;
@@ -146,15 +150,19 @@ class PrefsService {
 
   /// Egyptian neural voice choice (male/female), pace, and prosody.
   ///
-  /// Defaults: male voice, slow pace, clear prosody. For a blind user in long
-  /// sessions, "clear and unhurried" is the safer default than "fast".
+  /// Preserve opt-in and previously selected pace; avoid stretching speech by default.
+  bool get speechChosen => _prefs.containsKey('cloud_speech');
+  bool get allowDeviceFallback => _prefs.getBool('device_fallback') ?? true;
+  Future<void> setDeviceFallback(bool value) => _prefs.setBool('device_fallback', value);
+  bool get cloudSpeech => _prefs.getBool('cloud_speech') ?? false;
+  Future<void> setCloudSpeech(bool value) => _prefs.setBool('cloud_speech', value);
   String get egyptianVoice => _prefs.getString(_kEgyptianVoice) ?? 'male';
   Future<void> setEgyptianVoice(String v) => _prefs.setString(_kEgyptianVoice, v);
 
-  String get egyptianPace => _prefs.getString(_kEgyptianPace) ?? 'slow';
+  String get egyptianPace => _prefs.getString(_kEgyptianPace) ?? 'normal';
   Future<void> setEgyptianPace(String v) => _prefs.setString(_kEgyptianPace, v);
 
-  String get egyptianProsody => _prefs.getString(_kEgyptianProsody) ?? 'clear';
+  String get egyptianProsody => _prefs.getString(_kEgyptianProsody) ?? 'natural';
   Future<void> setEgyptianProsody(String v) =>
       _prefs.setString(_kEgyptianProsody, v);
 

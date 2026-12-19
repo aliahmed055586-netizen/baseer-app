@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'package:dartz/dartz.dart';
 
 import '../../core/di/backend_resolver.dart';
+import '../../core/network/baseer_accounts.dart';
 import '../../core/error/failures.dart';
 import '../../core/models/user_model.dart';
 import '../../core/services/app_logger.dart';
@@ -19,9 +21,11 @@ class AuthRepository {
     bool remember = false,
   }) async {
     try {
-      final session = await _resolver.current.login(email: email, password: password);
-      await _persist(session);
-      await _secure.saveCredentials(email: email, password: password, remember: remember);
+      final session = await _resolver.current.login(
+        email: email,
+        password: password,
+      );
+      await _persist(session, remember: remember);
       return Right(session);
     } on Object catch (e) {
       AppLogger.instance.error('auth', e);
@@ -40,17 +44,6 @@ class AuthRepository {
         password: password,
         username: username,
       );
-      await _persist(session);
-      return Right(session);
-    } on Object catch (e) {
-      AppLogger.instance.error('auth', e);
-      return Left(_asFailure(e));
-    }
-  }
-
-  Future<Either<Failure, AuthSession>> signInWithGoogle({required String idToken, String? email}) async {
-    try {
-      final session = await _resolver.current.signInWithGoogle(idToken: idToken, email: email);
       await _persist(session);
       return Right(session);
     } on Object catch (e) {
@@ -95,6 +88,7 @@ class AuthRepository {
 
   /// Restores the last cached user without a network round-trip (fast startup).
   Future<UserModel?> cachedUser() async {
+    if (_resolver.current is BaseerAccounts) return null;
     final raw = await _secure.cachedProfile;
     if (raw == null || raw.isEmpty) return null;
     try {
@@ -105,6 +99,10 @@ class AuthRepository {
   }
 
   Future<bool> hasSession() async {
+    if (_resolver.current is BaseerAccounts && !await _secure.rememberMe) {
+      await _secure.clearSession();
+      return false;
+    }
     final token = await _secure.accessToken;
     return token != null && token.isNotEmpty;
   }
@@ -114,38 +112,35 @@ class AuthRepository {
     await _secure.saveUserId(user.id);
   }
 
-  Future<void> _persist(AuthSession session) async {
+  Future<void> _persist(AuthSession session, {bool remember = true}) async {
+    if (session.accessToken.trim().isEmpty || session.user.id.isEmpty) {
+      throw const AuthFailure('استجابة تسجيل الدخول غير مكتملة.');
+    }
+    await _secure.clearSession();
     await _secure.saveTokens(
       accessToken: session.accessToken,
       refreshToken: session.refreshToken,
     );
     await cacheUser(session.user);
+    await _secure.saveCredentials(
+      email: remember ? session.user.email : '',
+      remember: remember,
+    );
+    final accounts = _resolver.current;
+    if (accounts is BaseerAccounts) {
+      if (await _secure.userId != session.user.id ||
+          await _secure.refreshToken != session.refreshToken ||
+          await _secure.accessToken != session.accessToken) {
+        await _secure.clearSession();
+        throw const CacheFailure();
+      }
+      await accounts.gateway.connect(session.accessToken);
+    }
   }
 
-  Failure _asFailure(Object e) =>
-      e is Failure ? e : mapExceptionToFailure(e);
+  Failure _asFailure(Object e) => e is Failure ? e : mapExceptionToFailure(e);
 
-  String _encode(UserModel user) => user.toJson().entries
-      .map((e) => '${Uri.encodeComponent(e.key)}=${Uri.encodeComponent('${e.value}')}')
-      .join('&');
-
-  Map<String, dynamic> _decode(String raw) {
-    final map = <String, dynamic>{};
-    for (final pair in raw.split('&')) {
-      final idx = pair.indexOf('=');
-      if (idx <= 0) continue;
-      map[Uri.decodeComponent(pair.substring(0, idx))] =
-          Uri.decodeComponent(pair.substring(idx + 1));
-    }
-    // numbers/bools come back as strings; coerce the fields we care about
-    for (final key in ['remaining_files', 'remaining_live_minutes', 'known_people_count']) {
-      final value = map[key];
-      if (value is String) map[key] = int.tryParse(value) ?? 0;
-    }
-    for (final key in ['is_subscribed']) {
-      final value = map[key];
-      if (value is String) map[key] = value == 'true';
-    }
-    return map;
-  }
+  String _encode(UserModel user) => jsonEncode(user.toJson());
+  Map<String, dynamic> _decode(String raw) =>
+      jsonDecode(raw) as Map<String, dynamic>;
 }

@@ -174,23 +174,6 @@ class MockBackend implements BackendApi {
   }
 
   @override
-  Future<AuthSession> signInWithGoogle({required String idToken, String? email}) async {
-    await _ensureLoaded();
-    await _delay(700);
-    _user = (_user ?? _seedUser()).copyWith(
-      email: email ?? demoEmail,
-      username: 'google_user',
-      authProvider: 'google',
-    );
-    _persistUser();
-    return AuthSession(
-      accessToken: 'mock-google-access-${_uuid.v4()}',
-      refreshToken: 'mock-google-refresh-${_uuid.v4()}',
-      user: _user!,
-    );
-  }
-
-  @override
   Future<void> logout() async {
     await _delay(120);
     AppLogger.instance.log('mock', 'logout (state kept for demo continuity)');

@@ -1,3 +1,4 @@
+import '../../../../core/widgets/admin_contact.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -9,24 +10,20 @@ import '../../../../core/services/analytics_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/app_widgets.dart';
 
-/// Contact us: report an issue or suggest a feature. Opens the platform mail
-/// client with a prefilled subject line (no backend dependency).
 class ContactUsScreen extends StatelessWidget {
   const ContactUsScreen({super.key});
 
   static const String route = '/contactUs';
-  static const String supportEmail = 'Support@scribeme.local';
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: Text('Contact us'.tr())),
       body: ListView(
         padding: const EdgeInsets.all(AppSpacing.md),
         children: [
           AppCard(
-            onTap: () => _compose(context, 'report_issue_subject'.tr()),
+            onTap: () => AdminContact.open(context, 'report_issue_subject'.tr()),
             child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.bug_report_outlined, color: AppColors.danger),
@@ -37,7 +34,7 @@ class ContactUsScreen extends StatelessWidget {
           ),
           const SizedBox(height: AppSpacing.sm),
           AppCard(
-            onTap: () => _compose(context, 'feature_suggestion_subject'.tr()),
+            onTap: () => AdminContact.open(context, 'feature_suggestion_subject'.tr()),
             child: ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.lightbulb_outline, color: AppColors.accent),
@@ -47,16 +44,7 @@ class ContactUsScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: AppSpacing.md),
-          AppCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('email_address'.tr(), style: theme.textTheme.bodySmall),
-                const SizedBox(height: 2),
-                SelectableText(supportEmail, style: theme.textTheme.titleSmall),
-              ],
-            ),
-          ),
+          const AdminContact(messageKey: 'admin_help_message'),
           const SizedBox(height: AppSpacing.md),
           SectionHeader(title: 'social_media'.tr()),
           Row(
@@ -91,15 +79,6 @@ class ContactUsScreen extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  Future<void> _compose(BuildContext context, String subject) async {
-    final uri = Uri(
-      scheme: 'mailto',
-      path: supportEmail,
-      query: 'subject=${Uri.encodeComponent('${'Baseer'} — $subject')}',
-    );
-    await _open(context, uri.toString());
   }
 
   Future<void> _open(BuildContext context, String url) async {

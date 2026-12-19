@@ -259,6 +259,17 @@ void main() {
       expect(controller.lastCommand?.type, VoiceCommandType.stop);
     });
 
+    test('direct walking commands bypass AI and keep the mic router local', () async {
+      final executor = AiVoiceActionExecutor(voice: voice);
+      final seen = <String>[];
+      executor.onWalkingMode = (enabled) async => seen.add('walking:$enabled');
+      executor.onNavigateScreen = (screen) async => seen.add('nav:$screen');
+      controller.executor = executor;
+      await controller.handleTranscript('يا بصير، شغّل وضع المشي');
+      await controller.handleTranscript('اقفل وضع المشي');
+      expect(seen, ['nav:live', 'walking:true', 'walking:false']);
+    });
+
     test('a natural request is routed to the AI and its action is executed', () async {
       final executor = AiVoiceActionExecutor(voice: voice);
       final seen = <String>[];

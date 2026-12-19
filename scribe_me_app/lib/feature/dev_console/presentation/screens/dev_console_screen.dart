@@ -14,7 +14,7 @@ import '../../../../core/widgets/app_widgets.dart';
 import '../../../../core/widgets/accessible_control.dart';
 
 /// PIN-gated developer console (F15):
-///  * switch the active data source between the local simulation, dev and prod
+///  * show the fixed build environment
 ///  * inspect the live log ring buffer and the analytics event counters
 ///  * show which endpoints the current target would call
 class DevConsoleScreen extends StatefulWidget {
@@ -37,6 +37,7 @@ class _DevConsoleScreenState extends State<DevConsoleScreen> with SingleTickerPr
 
   @override
   Widget build(BuildContext context) {
+    if (!AppConfig.demo) return const SizedBox.shrink();
     return Scaffold(
       appBar: AppBar(
         title: Text('console'.tr()),
@@ -112,11 +113,11 @@ class _DevConsoleScreenState extends State<DevConsoleScreen> with SingleTickerPr
               ),
             ),
             const SizedBox(height: AppSpacing.md),
-            for (final mode in AppMode.values)
+            for (final mode in [state.mode])
               Padding(
                 padding: const EdgeInsets.only(bottom: AppSpacing.sm),
                 child: BaseerCard(
-                  onTap: () => context.read<DevModeCubit>().setMode(mode),
+                  onTap: null,
                   borderColor: state.mode == mode ? AppColors.cyan : null,
                   glow: state.mode == mode ? AppColors.cyan : null,
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),

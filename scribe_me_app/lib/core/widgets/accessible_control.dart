@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../di/injector.dart';
@@ -52,33 +53,46 @@ class AccessibleControl extends StatelessWidget {
   final BorderRadius? borderRadius;
   final Widget child;
 
-  Future<void> _speakThenAct() async {
+  void _activate() {
+    if (!enabled || onTap == null) return;
     if (speak) {
-      await voiceService()?.announceControl(
-        label,
-        role: role,
-        toggled: toggled,
-        selected: selected,
-        enabled: enabled,
+      unawaited(
+        voiceService()?.announceControl(
+          label,
+          role: role,
+          toggled: toggled,
+          selected: selected,
+        ),
       );
     }
-    onTap?.call();
+    onTap!();
   }
 
   @override
-  Widget build(BuildContext context) => Semantics(
-        label: label,
-        hint: hint,
-        button: true,
-        toggled: toggled,
-        selected: selected,
-        enabled: enabled,
-        child: InkWell(
-          onTap: enabled ? () => _speakThenAct() : null,
-          borderRadius: borderRadius ?? BorderRadius.circular(16),
+  Widget build(BuildContext context) {
+    final action = enabled && onTap != null ? _activate : null;
+    final checkbox = role == 'مربع اختيار';
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: label,
+      hint: hint,
+      button: toggled == null,
+      checked: checkbox ? toggled : null,
+      toggled: checkbox ? null : toggled,
+      selected: selected,
+      enabled: action != null,
+      onTap: action,
+      child: InkWell(
+        onTap: action,
+        borderRadius: borderRadius ?? BorderRadius.circular(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
           child: child,
         ),
-      );
+      ),
+    );
+  }
 }
 
 /// A switch that says its own state when toggled.
@@ -104,25 +118,23 @@ class AccessibleSwitchTile extends StatelessWidget {
   final EdgeInsetsGeometry contentPadding;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-        toggled: value,
-        label: title,
-        hint: subtitle,
-        child: SwitchListTile(
-          contentPadding: contentPadding,
-          value: value,
-          secondary: leading,
-          title: Text(title),
-          subtitle: subtitle == null ? null : Text(subtitle!),
-          onChanged: onChanged == null
-              ? null
-              : (next) {
-                  voiceService()
-                      ?.announceControl(title, role: 'مفتاح', toggled: next);
-                  onChanged!(next);
-                },
-        ),
-      );
+  Widget build(BuildContext context) => SwitchListTile(
+    contentPadding: contentPadding,
+    value: value,
+    secondary: leading,
+    title: Text(title),
+    subtitle: subtitle == null ? null : Text(subtitle!),
+    onChanged: onChanged == null
+        ? null
+        : (next) {
+            voiceService()?.announceControl(
+              title,
+              role: 'مفتاح',
+              toggled: next,
+            );
+            onChanged!(next);
+          },
+  );
 }
 
 /// A text field that reads its label when focused.
@@ -194,12 +206,12 @@ class _AccessibleTextFieldState extends State<AccessibleTextField> {
   }
 
   InputDecoration _decoration(String? error) => InputDecoration(
-        labelText: widget.required ? '${widget.label} *' : widget.label,
-        hintText: widget.hint,
-        errorText: widget.validation ?? error,
-        prefixIcon: widget.prefixIcon,
-        suffixIcon: widget.suffix,
-      );
+    labelText: widget.required ? '${widget.label} *' : widget.label,
+    hintText: widget.hint,
+    errorText: widget.validation ?? error,
+    prefixIcon: widget.prefixIcon,
+    suffixIcon: widget.suffix,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -252,8 +264,8 @@ class VoiceListeningIndicator extends StatelessWidget {
     final label = !available
         ? 'الاستماع غير متاح على هذا الجهاز'
         : listening
-            ? 'الاستماع الدائم يعمل'
-            : 'الاستماع الدائم متوقف';
+        ? 'الاستماع الدائم يعمل'
+        : 'الاستماع الدائم متوقف';
     return Semantics(
       button: true,
       toggled: listening,
@@ -266,8 +278,8 @@ class VoiceListeningIndicator extends StatelessWidget {
           !available
               ? Icons.mic_off_outlined
               : listening
-                  ? Icons.graphic_eq
-                  : Icons.mic_none,
+              ? Icons.graphic_eq
+              : Icons.mic_none,
         ),
       ),
     );

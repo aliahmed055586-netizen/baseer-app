@@ -27,7 +27,11 @@ VoiceUiService? _voice() {
 
 /// Speaks a control's name and role, then runs its action — the same contract as
 /// [AccessibleControl], shared by all components here.
-Future<void> speakControl(String label, {String role = 'زر', VoidCallback? action}) async {
+Future<void> speakControl(
+  String label, {
+  String role = 'زر',
+  VoidCallback? action,
+}) async {
   final voice = _voice();
   if (voice != null) {
     unawaited(voice.announceControl(label, role: role));
@@ -71,34 +75,38 @@ class BaseerCard extends StatelessWidget {
         color: gradient == null ? AppColors.surfaceOf(context) : null,
         gradient: gradient,
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: borderColor ?? AppColors.borderOf(context), width: 1),
+        border: Border.all(
+          color: borderColor ?? AppColors.borderOf(context),
+          width: 1,
+        ),
         boxShadow: glow == null ? AppColors.elevation : AppColors.glow(glow!),
       ),
-      child: Padding(
-        padding: padding ?? AppSpacing.cardPadding,
-        child: child,
-      ),
+      child: Padding(padding: padding ?? AppSpacing.cardPadding, child: child),
     );
 
-    final labelled = Semantics(
-      container: true,
-      label: semanticLabel,
-      button: onTap != null,
-      child: surface,
-    );
-
+    void activate() =>
+        speakControl(speakLabel ?? semanticLabel ?? '', action: onTap);
     final tappable = onTap == null
-        ? labelled
-        : Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: () => speakControl(speakLabel ?? semanticLabel ?? '', action: onTap),
-              borderRadius: BorderRadius.circular(radius),
-              child: labelled,
+        ? Semantics(container: true, label: semanticLabel, child: surface)
+        : Semantics(
+            container: true,
+            button: true,
+            label: semanticLabel,
+            onTap: activate,
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                excludeFromSemantics: true,
+                onTap: activate,
+                borderRadius: BorderRadius.circular(radius),
+                child: surface,
+              ),
             ),
           );
 
-    return margin == null ? tappable : Padding(padding: margin!, child: tappable);
+    return margin == null
+        ? tappable
+        : Padding(padding: margin!, child: tappable);
   }
 }
 
@@ -127,9 +135,21 @@ class BaseerPrimaryButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = onPressed != null && !loading;
     final (Gradient? face, Color fg, Color borderColor) = switch (tone) {
-      BaseerButtonTone.primary => (gradient ?? AppColors.brandGradient, const Color(0xFF04121F), Colors.transparent),
-      BaseerButtonTone.danger => (AppColors.hazardGradient, const Color(0xFF1A0603), Colors.transparent),
-      BaseerButtonTone.quiet => (null, AppColors.textHiOf(context), AppColors.borderOf(context)),
+      BaseerButtonTone.primary => (
+        gradient ?? AppColors.actionGradient,
+        const Color(0xFF04121F),
+        Colors.transparent,
+      ),
+      BaseerButtonTone.danger => (
+        AppColors.hazardGradient,
+        const Color(0xFF1A0603),
+        Colors.transparent,
+      ),
+      BaseerButtonTone.quiet => (
+        null,
+        AppColors.textHiOf(context),
+        AppColors.borderOf(context),
+      ),
     };
 
     return Opacity(
@@ -137,6 +157,7 @@ class BaseerPrimaryButton extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
+          excludeFromSemantics: true,
           onTap: enabled
               ? () => speakControl(speakLabel ?? label, action: onPressed)
               : null,
@@ -145,16 +166,34 @@ class BaseerPrimaryButton extends StatelessWidget {
             button: true,
             enabled: enabled,
             label: label,
-            hint: 'انقر مرتين للتنفيذ',
+            container: true,
+            excludeSemantics: true,
+            onTap: enabled
+                ? () => speakControl(speakLabel ?? label, action: onPressed)
+                : null,
+            liveRegion: loading,
+            value: loading
+                ? (Localizations.localeOf(context).languageCode == 'ar'
+                      ? 'جارٍ التنفيذ'
+                      : 'Loading')
+                : null,
             child: Container(
               constraints: const BoxConstraints(minHeight: AppSpacing.touch),
               decoration: BoxDecoration(
-                color: tone == BaseerButtonTone.quiet ? AppColors.surfaceHighOf(context) : null,
+                color: tone == BaseerButtonTone.quiet
+                    ? AppColors.surfaceHighOf(context)
+                    : null,
                 gradient: face,
                 borderRadius: BorderRadius.circular(AppSpacing.radius),
                 border: Border.all(color: borderColor),
                 boxShadow: enabled && tone != BaseerButtonTone.quiet
-                    ? AppColors.glow(tone == BaseerButtonTone.danger ? AppColors.coral : AppColors.cyan, blur: 22, alpha: 0.28)
+                    ? AppColors.glow(
+                        tone == BaseerButtonTone.danger
+                            ? AppColors.coral
+                            : AppColors.cyan,
+                        blur: 14,
+                        alpha: 0.12,
+                      )
                     : null,
               ),
               padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
@@ -165,7 +204,10 @@ class BaseerPrimaryButton extends StatelessWidget {
                     SizedBox(
                       width: 22,
                       height: 22,
-                      child: CircularProgressIndicator(strokeWidth: 2.4, color: fg),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.4,
+                        color: fg,
+                      ),
                     )
                   else if (icon != null)
                     Icon(icon, size: 24, color: fg),
@@ -175,7 +217,7 @@ class BaseerPrimaryButton extends StatelessWidget {
                       label,
                       style: AppTypography.button.copyWith(color: fg),
                       textAlign: TextAlign.center,
-                      overflow: TextOverflow.ellipsis,
+                      softWrap: true,
                     ),
                   ),
                 ],
@@ -223,24 +265,38 @@ class BaseerHeroActionTile extends StatelessWidget {
     return BaseerCard(
       onTap: onTap,
       speakLabel: speakLabel ?? title,
-      semanticLabel: subtitle == null ? title : '$title، $subtitle',
       borderColor: active ? AppColors.emerald : AppColors.borderOf(context),
       glow: active ? AppColors.emerald : null,
       padding: const EdgeInsets.all(18),
       child: Row(
         children: [
-          BaseerIconBadge(icon: icon, gradient: accent, size: 60),
+          Container(
+            width: 52, height: 52,
+            decoration: BoxDecoration(
+              color: active || accent == AppColors.emeraldGradient ? AppColors.emerald :
+                  accent == AppColors.hazardGradient ? AppColors.amber : AppColors.cyan,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Icon(icon, color: AppColors.bg, size: 28),
+          ),
           const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: AppTypography.section.copyWith(color: AppColors.textHiOf(context))),
+                Text(
+                  title,
+                  style: AppTypography.section.copyWith(
+                    color: AppColors.textHiOf(context),
+                  ),
+                ),
                 if (subtitle != null) ...[
                   const SizedBox(height: 6),
                   Text(
                     subtitle!,
-                    style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context)),
+                    style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.textLowOf(context),
+                    ),
                   ),
                 ],
               ],
@@ -290,7 +346,14 @@ class BaseerIconBadge extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        gradient: gradient ?? LinearGradient(colors: [face.withValues(alpha: 0.28), face.withValues(alpha: 0.12)]),
+        gradient:
+            gradient ??
+            LinearGradient(
+              colors: [
+                face.withValues(alpha: 0.28),
+                face.withValues(alpha: 0.12),
+              ],
+            ),
         color: gradient == null ? face.withValues(alpha: 0.16) : null,
         borderRadius: BorderRadius.circular(size * 0.32),
         border: Border.all(color: face.withValues(alpha: 0.45)),
@@ -317,29 +380,42 @@ class BaseerSectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 8, 4, 12),
-        child: Row(
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 20, color: AppColors.cyan),
-              const SizedBox(width: 10),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: AppTypography.section.copyWith(color: AppColors.textHiOf(context))),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 4),
-                    Text(subtitle!, style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context))),
-                  ],
-                ],
+    padding: const EdgeInsets.fromLTRB(4, 8, 4, 12),
+    child: Row(
+      children: [
+        if (icon != null) ...[
+          Icon(icon, size: 20, color: AppColors.linkOf(context)),
+          const SizedBox(width: 10),
+        ],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: AppTypography.section.copyWith(
+                    color: AppColors.textHiOf(context),
+                  ),
+                ),
               ),
-            ),
-            if (trailing != null) trailing!,
-          ],
+              if (subtitle != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  subtitle!,
+                  style: AppTypography.bodySmall.copyWith(
+                    color: AppColors.textLowOf(context),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
-      );
+        if (trailing != null) trailing!,
+      ],
+    ),
+  );
 }
 
 /// A small state/count chip ("PDF", "٤ صفحات", "تاريخ").
@@ -359,7 +435,12 @@ class BaseerPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final face = color ?? AppColors.cyan;
+    final face = color ?? AppColors.linkOf(context);
+    final ink = filled
+        ? AppColors.bg
+        : Theme.of(context).brightness == Brightness.light
+        ? AppColors.textHiLight
+        : face;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
@@ -371,15 +452,12 @@ class BaseerPill extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 15, color: filled ? AppColors.bgOf(context) : face),
+            Icon(icon, size: 15, color: ink),
             const SizedBox(width: 6),
           ],
           Text(
             label,
-            style: AppTypography.label.copyWith(
-              fontSize: 13,
-              color: filled ? AppColors.bgOf(context) : face,
-            ),
+            style: AppTypography.label.copyWith(fontSize: 13, color: ink),
           ),
         ],
       ),
@@ -406,19 +484,28 @@ class BaseerProgressBar extends StatelessWidget {
     final face = color ?? AppColors.cyan;
     return Semantics(
       label: label,
-      value: '${(value * 100).round()} بالمائة',
+      container: true,
+      excludeSemantics: true,
+      value: '${(value * 100).round()}%',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (label != null) ...[
-            Text(label!, style: AppTypography.bodySmall.copyWith(color: AppColors.textMidOf(context))),
+            Text(
+              label!,
+              style: AppTypography.bodySmall.copyWith(
+                color: AppColors.textMidOf(context),
+              ),
+            ),
             const SizedBox(height: 8),
           ],
           ClipRRect(
             borderRadius: BorderRadius.circular(999),
             child: TweenAnimationBuilder<double>(
               tween: Tween(begin: 0, end: value.clamp(0, 1)),
-              duration: const Duration(milliseconds: 350),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 350),
               curve: Curves.easeOutCubic,
               builder: (context, animated, _) => LinearProgressIndicator(
                 value: animated,
@@ -451,50 +538,51 @@ class BaseerEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Semantics(
-        container: true,
-        label: message == null ? title : '$title. $message',
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 104,
-                height: 104,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [
-                      AppColors.cyan.withValues(alpha: 0.22),
-                      AppColors.surfaceOf(context).withValues(alpha: 0.0),
-                    ],
-                  ),
-                  border: Border.all(color: AppColors.borderOf(context)),
-                ),
-                child: Icon(icon, size: 44, color: AppColors.cyan),
+    container: true,
+    label: message == null ? title : '$title. $message',
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 104,
+            height: 104,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [
+                  AppColors.cyan.withValues(alpha: 0.22),
+                  AppColors.surfaceOf(context).withValues(alpha: 0.0),
+                ],
               ),
-              const SizedBox(height: 22),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: AppTypography.section.copyWith(color: AppColors.textHiOf(context)),
-              ),
-              if (message != null) ...[
-                const SizedBox(height: 10),
-                Text(
-                  message!,
-                  textAlign: TextAlign.center,
-                  style: AppTypography.body.copyWith(color: AppColors.textLowOf(context)),
-                ),
-              ],
-              if (action != null) ...[
-                const SizedBox(height: 24),
-                action!,
-              ],
-            ],
+              border: Border.all(color: AppColors.borderOf(context)),
+            ),
+            child: Icon(icon, size: 44, color: AppColors.cyan),
           ),
-        ),
-      );
+          const SizedBox(height: 22),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: AppTypography.section.copyWith(
+              color: AppColors.textHiOf(context),
+            ),
+          ),
+          if (message != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              message!,
+              textAlign: TextAlign.center,
+              style: AppTypography.body.copyWith(
+                color: AppColors.textLowOf(context),
+              ),
+            ),
+          ],
+          if (action != null) ...[const SizedBox(height: 24), action!],
+        ],
+      ),
+    ),
+  );
 }
 
 /// The app's bottom sheet: dark, rounded, drag handle, and it **announces its own
@@ -519,39 +607,63 @@ class BaseerBottomSheet extends StatelessWidget {
   }) {
     final voice = _voice();
     if (voice != null) {
-      unawaited(voice.announceOptions([
-        if (subtitle != null) subtitle,
-        title,
-        'اضغط على أي خيار للتنفيذ',
-      ], heading: title));
+      unawaited(
+        voice.announceOptions([
+          if (subtitle != null) subtitle,
+          title,
+          'اضغط على أي خيار للتنفيذ',
+        ], heading: title),
+      );
     }
     return showModalBottomSheet<T>(
       context: context,
       isScrollControlled: true,
       backgroundColor: AppColors.surfaceOf(context),
-      builder: (_) => BaseerBottomSheet(title: title, subtitle: subtitle, children: children),
+      builder: (_) => BaseerBottomSheet(
+        title: title,
+        subtitle: subtitle,
+        children: children,
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(title, style: AppTypography.section.copyWith(color: AppColors.textHiOf(context))),
-              if (subtitle != null) ...[
-                const SizedBox(height: 6),
-                Text(subtitle!, style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context))),
-              ],
-              const SizedBox(height: 18),
-              ...children,
-            ],
+    child: SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        4,
+        20,
+        20 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              title,
+              style: AppTypography.section.copyWith(
+                color: AppColors.textHiOf(context),
+              ),
+            ),
           ),
-        ),
-      );
+          if (subtitle != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              subtitle!,
+              style: AppTypography.bodySmall.copyWith(
+                color: AppColors.textLowOf(context),
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          ...children,
+        ],
+      ),
+    ),
+  );
 }
 
 /// A settings row: icon badge + name + description + trailing control.
@@ -575,34 +687,44 @@ class BaseerSettingsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => BaseerCard(
-        onTap: onTap,
-        semanticLabel: title,
-        speakLabel: title,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        margin: const EdgeInsets.only(bottom: 12),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 36),
-          child: Row(
-            children: [
-              BaseerIconBadge(icon: icon, color: color, size: 44),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: AppTypography.label.copyWith(color: AppColors.textHiOf(context))),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: 4),
-                      Text(subtitle!, style: AppTypography.bodySmall.copyWith(color: AppColors.textLowOf(context))),
-                    ],
-                  ],
+    onTap: onTap,
+    semanticLabel: title,
+    speakLabel: title,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    margin: const EdgeInsets.only(bottom: 12),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 36),
+      child: Row(
+        children: [
+          BaseerIconBadge(icon: icon, color: color, size: 44),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: AppTypography.label.copyWith(
+                    color: AppColors.textHiOf(context),
+                  ),
                 ),
-              ),
-              if (trailing != null) ...[const SizedBox(width: 10), trailing!],
-            ],
+                if (subtitle != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle!,
+                    style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.textLowOf(context),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
-      );
+          if (trailing != null) ...[const SizedBox(width: 10), trailing!],
+        ],
+      ),
+    ),
+  );
 }
 
 /// The vibration test, as a card: tapping it fires the real native pulse and the
@@ -645,44 +767,48 @@ class _BaseerVibrationTestState extends State<BaseerVibrationTest> {
 
   @override
   Widget build(BuildContext context) => BaseerCard(
-        onTap: _run,
-        semanticLabel: widget.label,
-        speakLabel: widget.speakLabel,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        margin: const EdgeInsets.only(bottom: 12),
-        child: Row(
-          children: [
-            SonarRadarPulse(
-              active: _testing,
-              size: 48,
-              color: _testing ? AppColors.emerald : AppColors.textLowOf(context),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    widget.label,
-                    style: AppTypography.label.copyWith(color: AppColors.textHiOf(context)),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _testing ? 'جارٍ الاهتزاز الآن' : 'اضغط للتجربة',
-                    style: AppTypography.bodySmall.copyWith(
-                      color: _testing ? AppColors.emerald : AppColors.textLowOf(context),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              _testing ? Icons.vibration : Icons.touch_app_outlined,
-              color: _testing ? AppColors.emerald : AppColors.textLowOf(context),
-            ),
-          ],
+    onTap: _run,
+    semanticLabel: widget.label,
+    speakLabel: widget.speakLabel,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    margin: const EdgeInsets.only(bottom: 12),
+    child: Row(
+      children: [
+        SonarRadarPulse(
+          active: _testing,
+          size: 48,
+          color: _testing ? AppColors.emerald : AppColors.textLowOf(context),
         ),
-      );
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.label,
+                style: AppTypography.label.copyWith(
+                  color: AppColors.textHiOf(context),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _testing ? 'جارٍ الاهتزاز الآن' : 'اضغط للتجربة',
+                style: AppTypography.bodySmall.copyWith(
+                  color: _testing
+                      ? AppColors.emerald
+                      : AppColors.textLowOf(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Icon(
+          _testing ? Icons.vibration : Icons.touch_app_outlined,
+          color: _testing ? AppColors.emerald : AppColors.textLowOf(context),
+        ),
+      ],
+    ),
+  );
 }
 
 /// A message bubble for the Chat screen (and any conversational list).
@@ -700,46 +826,58 @@ class BaseerBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Align(
-        alignment: fromUser ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
-        child: Semantics(
-          label: fromUser ? 'رسالتك: $text' : 'بصير: $text',
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 320),
-            margin: const EdgeInsets.only(bottom: 12),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: fromUser ? null : AppColors.surfaceHighOf(context),
-              gradient: fromUser ? AppColors.brandGradient : null,
-              borderRadius: BorderRadius.only(
-                topLeft: const Radius.circular(AppSpacing.radius),
-                topRight: const Radius.circular(AppSpacing.radius),
-                bottomLeft: Radius.circular(fromUser ? AppSpacing.radius : 6),
-                bottomRight: Radius.circular(fromUser ? 6 : AppSpacing.radius),
-              ),
-              border: Border.all(
-                color: fromUser ? Colors.transparent : AppColors.borderOf(context),
-              ),
-            ),
-            child: pending
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2.2, color: AppColors.cyan),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(text, style: AppTypography.bodySmall.copyWith(color: AppColors.textMidOf(context))),
-                    ],
-                  )
-                : Text(
-                    text,
-                    style: AppTypography.body.copyWith(
-                      color: fromUser ? const Color(0xFF04121F) : AppColors.textHiOf(context),
-                    ),
-                  ),
+    alignment: fromUser
+        ? AlignmentDirectional.centerEnd
+        : AlignmentDirectional.centerStart,
+    child: Semantics(
+      label: fromUser ? 'رسالتك: $text' : 'بصير: $text',
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 320),
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          color: fromUser ? null : AppColors.surfaceHighOf(context),
+          gradient: fromUser ? AppColors.brandGradient : null,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(AppSpacing.radius),
+            topRight: const Radius.circular(AppSpacing.radius),
+            bottomLeft: Radius.circular(fromUser ? AppSpacing.radius : 6),
+            bottomRight: Radius.circular(fromUser ? 6 : AppSpacing.radius),
+          ),
+          border: Border.all(
+            color: fromUser ? Colors.transparent : AppColors.borderOf(context),
           ),
         ),
-      );
+        child: pending
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: AppColors.cyan,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    text,
+                    style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.textMidOf(context),
+                    ),
+                  ),
+                ],
+              )
+            : Text(
+                text,
+                style: AppTypography.body.copyWith(
+                  color: fromUser
+                      ? const Color(0xFF04121F)
+                      : AppColors.textHiOf(context),
+                ),
+              ),
+      ),
+    ),
+  );
 }

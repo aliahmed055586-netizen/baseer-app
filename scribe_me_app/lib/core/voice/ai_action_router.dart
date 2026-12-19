@@ -24,7 +24,9 @@ class AiActionRouter {
     required VoiceAppContext context,
   }) =>
       'أنت موجّه أوامر لتطبيق "بصير" لمساعدة المكفوفين. مهمتك تحويل كلام المستخدم العربي '
-      'الطبيعي إلى أمر واحد داخل التطبيق.\n\n'
+      'الطبيعي إلى أمر واحد داخل التطبيق. افهم اللهجة المصرية: وديني يعني افتح، '
+      'ووريني اللي قصادي سؤال عن الكاميرا، واقراهولي يعتمد على الشاشة الحالية. '
+      'لو الطلب مش واضح ما تخمنش إجراء.\n\n'
       '${VoiceActionParser.schemaAr}\n'
       'حالة التطبيق الآن: ${context.toArabicSummary()}\n'
       'بيانات الحالة: ${context.toJson()}\n\n'
@@ -47,11 +49,11 @@ class AiActionRouter {
     final action = VoiceActionParser.parse(reply);
     if (action == null) {
       _failed++;
-      AppLogger.instance.log('voice', 'AI router reply unusable: ${reply.trim()}');
+      AppLogger.instance.log('voice', 'AI router reply unusable');
       return null;
     }
     _routed++;
-    AppLogger.instance.log('voice', 'AI action: $action');
+    AppLogger.instance.log('voice', 'AI action: ${action.type.name}');
     return action;
   }
 }

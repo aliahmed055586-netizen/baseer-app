@@ -55,7 +55,7 @@ class PermissionService {
       return await permission.status;
     } on Object catch (e) {
       AppLogger.instance.log('permission', 'status($permission) unavailable: $e');
-      return PermissionStatus.granted;
+      return PermissionStatus.denied;
     }
   }
 
@@ -64,7 +64,7 @@ class PermissionService {
       return await permissions.request();
     } on Object catch (e) {
       AppLogger.instance.log('permission', 'request unavailable: $e');
-      return {for (final p in permissions) p: PermissionStatus.granted};
+      return {for (final p in permissions) p: PermissionStatus.denied};
     }
   }
 

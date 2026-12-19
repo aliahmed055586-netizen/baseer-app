@@ -1,18 +1,13 @@
-/*
- * Runtime configuration: environment mode, base URLs, feature flags.
- *
- * Three modes (switchable at runtime from the PIN-gated Dev Console, F15):
- *   mock — fully local simulation, no network. Default on fresh install so every
- *          screen and flow works out of the box.
- *   dev  — https://backend-dev... contract equivalent (self-hosted dev server)
- *   prod — production contract
- */
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 enum AppMode { mock, dev, prod }
 
 class AppConfig {
   AppConfig._();
 
   // ------------------------------------------------------------------ identity
+  static const previewTitle = 'Baseer  •  1.4.3';
+  static const plusPreview = bool.fromEnvironment('BASEER_PLUS');
   static const String appName = 'Baseer';
   static const String packageId = 'com.scribe_me.app';
 
@@ -20,15 +15,41 @@ class AppConfig {
   static const String devConsolePin = '246810';
 
   // ------------------------------------------------------------------ endpoints
-  static const String prodBaseUrl = 'https://api.scribeme.local/api/';
-  static const String devBaseUrl = 'https://api-dev.scribeme.local/api/';
+  // No preference or PIN can enable a simulated backend in a real build.
+  static const _requested = String.fromEnvironment('BASEER_MODE');
+  static const demo = kDebugMode && _requested == 'mock';
+  static const mode = demo
+      ? AppMode.mock
+      : kDebugMode && _requested == 'dev'
+      ? AppMode.dev
+      : AppMode.prod;
+  static const prodBaseUrl = String.fromEnvironment('BASEER_API_URL');
+  static const devBaseUrl = String.fromEnvironment('BASEER_DEV_API_URL');
+  static const apiUrl = mode == AppMode.dev ? devBaseUrl : prodBaseUrl;
+  static const accounts = !demo && (!kDebugMode || (_requested != 'offline' && apiUrl == ''));
+  static bool get standalone => !demo && !accounts && !validBackend(apiUrl);
+  static bool get localMedia => standalone || accounts;
+
+  static bool validBackend(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty &&
+        !uri.hasQuery &&
+        !uri.hasFragment;
+  }
 
   /// Static app key sent as X-API-KEY on every request (mirrors the studied contract).
   static const String apiKey = 'scribe_me_app_public_key_v1';
 
   /// LiveKit (realtime media plane) endpoints.
-  static const String prodLiveKitWs = 'wss://livekit.scribeme.local';
-  static const String devLiveKitWs = 'wss://livekit-dev.scribeme.local';
+  static const String prodLiveKitWs = String.fromEnvironment(
+    'BASEER_LIVEKIT_URL',
+  );
+  static const String devLiveKitWs = String.fromEnvironment(
+    'BASEER_DEV_LIVEKIT_URL',
+  );
 
   // ------------------------------------------------------------------ defaults
   static const Duration connectTimeout = Duration(seconds: 15);

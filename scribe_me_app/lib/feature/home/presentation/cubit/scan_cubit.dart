@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:dio/dio.dart' show CancelToken;
 
 import 'package:equatable/equatable.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../../../core/config/app_config.dart';
 import '../../../../core/error/failures.dart';
 import '../../../../core/models/document_models.dart';
 import '../../../../core/services/app_logger.dart';
@@ -26,6 +28,9 @@ class ScanState extends Equatable {
     this.extractionMethod,
     this.pageTexts = const [],
     this.pageIndex = 0,
+    this.working = false,
+    this.chat = const [],
+    this.name = '',
     this.reading = false,
     this.summary,
     this.summaryActive = false,
@@ -49,6 +54,12 @@ class ScanState extends Equatable {
 
   /// True while the text is being read aloud.
   final bool reading;
+  final bool working;
+  final List<String> chat;
+  final String name;
+  bool get needsOcr =>
+      name.toLowerCase().endsWith('.pdf') &&
+      pageTexts.any((p) => p.trim().isEmpty);
 
   /// The AI summary of the loaded document, kept so the screen can show it and so
   /// "اقرأ" reads the summary the user just asked for rather than the raw pages.
@@ -68,53 +79,61 @@ class ScanState extends Equatable {
     ExtractionMethod? extractionMethod,
     List<String>? pageTexts,
     int? pageIndex,
+    bool? working,
+    List<String>? chat,
+    String? name,
     bool? reading,
     String? summary,
     bool? summaryActive,
     bool clearFailure = false,
-  }) =>
-      ScanState(
-        uploading: uploading ?? this.uploading,
-        progress: progress ?? this.progress,
-        activeFile: activeFile ?? this.activeFile,
-        recent: recent ?? this.recent,
-        failure: clearFailure ? null : (failure ?? this.failure),
-        phase: phase ?? this.phase,
-        extractedText: extractedText ?? this.extractedText,
-        extractionMethod: extractionMethod ?? this.extractionMethod,
-        pageTexts: pageTexts ?? this.pageTexts,
-        pageIndex: pageIndex ?? this.pageIndex,
-        reading: reading ?? this.reading,
-        summary: summary ?? this.summary,
-        summaryActive: summaryActive ?? this.summaryActive,
-      );
+  }) => ScanState(
+    uploading: uploading ?? this.uploading,
+    progress: progress ?? this.progress,
+    activeFile: activeFile ?? this.activeFile,
+    recent: recent ?? this.recent,
+    failure: clearFailure ? null : (failure ?? this.failure),
+    phase: phase ?? this.phase,
+    extractedText: extractedText ?? this.extractedText,
+    extractionMethod: extractionMethod ?? this.extractionMethod,
+    pageTexts: pageTexts ?? this.pageTexts,
+    pageIndex: pageIndex ?? this.pageIndex,
+    working: working ?? this.working,
+    chat: chat ?? this.chat,
+    name: name ?? this.name,
+    reading: reading ?? this.reading,
+    summary: summary ?? this.summary,
+    summaryActive: summaryActive ?? this.summaryActive,
+  );
 
   @override
   List<Object?> get props => [
-        uploading,
-        progress,
-        activeFile,
-        recent,
-        failure,
-        phase,
-        extractedText,
-        extractionMethod,
-        pageTexts.length,
-        pageIndex,
-        reading,
-        summary,
-        summaryActive,
-      ];
+    uploading,
+    progress,
+    activeFile,
+    recent,
+    failure,
+    phase,
+    extractedText,
+    extractionMethod,
+    pageTexts,
+    working,
+    chat,
+    name,
+    pageIndex,
+    reading,
+    summary,
+    summaryActive,
+  ];
 }
 
 enum ScanPhase { idle, picking, uploading, processing, ready, failed }
 
-/// Smart Scan: pick or share-in a PDF/PPTX, simulate the extraction pipeline,
+/// Smart Scan: pick or share-in a PDF/PPTX, validate the extraction pipeline,
 /// then hand the document to the chat. Mirrors the studied flow:
 /// upload → extract text → summarise → ask AI → export DOCX.
 class ScanCubit extends Cubit<ScanState> {
   ScanCubit(this._documents, this._extraction, this._tts, this._voice)
-      : super(const ScanState());
+    : super(const ScanState());
 
   final DocumentRepository _documents;
   final DocumentExtractionService _extraction;
@@ -124,6 +143,27 @@ class ScanCubit extends Cubit<ScanState> {
   /// Where the loaded document came from. Kept so a spoken "اقرأ" can extract the
   /// text on demand when the document was loaded before extraction finished.
   String? _activePath;
+  int _generation = 0;
+  bool _current(int id) => !isClosed && id == _generation;
+
+  void clearSession() {
+    _generation++;
+    if (state.reading || state.working) unawaited(_tts.stop());
+    _interrupt();
+    _prepared = false;
+    _activePath = null;
+    emit(const ScanState());
+  }
+
+  int _begin() {
+    _interrupt();
+    _prepared = false;
+    _activePath = null;
+    final id = ++_generation;
+    if (state.reading || state.working) unawaited(_tts.stop());
+    emit(ScanState(recent: state.recent));
+    return id;
+  }
 
   /// The actions a user can take on a loaded document. Spoken the moment the
   /// document becomes readable, so nobody has to explore to find them.
@@ -140,7 +180,10 @@ class ScanCubit extends Cubit<ScanState> {
   static const String readingLocale = 'ar';
 
   Future<void> loadRecent() async {
+    if (AppConfig.localMedia) return;
+    final id = _generation;
     final result = await _documents.history();
+    if (!_current(id)) return;
     result.fold(
       (failure) => emit(state.copyWith(failure: failure)),
       (files) => emit(state.copyWith(recent: files.take(20).toList())),
@@ -149,31 +192,39 @@ class ScanCubit extends Cubit<ScanState> {
 
   /// Picks a document with the platform file picker; `type` decides the endpoint.
   Future<void> pickAndUpload(ScannedFileType type) async {
+    final id = _generation;
     emit(state.copyWith(phase: ScanPhase.picking, clearFailure: true));
     FilePickerResult? picked;
     try {
       picked = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: type == ScannedFileType.pdf ? ['pdf'] : ['ppt', 'pptx'],
+        allowedExtensions: type == ScannedFileType.pdf
+            ? ['pdf', if (AppConfig.localMedia) 'txt']
+            : ['ppt', 'pptx'],
         withData: false,
       );
     } on Object catch (e) {
-      emit(state.copyWith(
-        phase: ScanPhase.failed,
-        failure: ServerFailure('File picker unavailable: $e'),
-      ));
+      emit(
+        state.copyWith(
+          phase: ScanPhase.failed,
+          failure: ServerFailure('File picker unavailable: $e'),
+        ),
+      );
       return;
     }
+    if (!_current(id)) return;
     if (picked == null || picked.files.isEmpty) {
       emit(state.copyWith(phase: ScanPhase.idle));
       return;
     }
     final path = picked.files.single.path;
     if (path == null) {
-      emit(state.copyWith(
-        phase: ScanPhase.failed,
-        failure: const ValidationFailure('Could not read the selected file'),
-      ));
+      emit(
+        state.copyWith(
+          phase: ScanPhase.failed,
+          failure: const ValidationFailure('Could not read the selected file'),
+        ),
+      );
       return;
     }
     await upload(path, type);
@@ -181,36 +232,70 @@ class ScanCubit extends Cubit<ScanState> {
 
   /// Direct upload used by the share-intent ingest path as well.
   Future<void> upload(String path, ScannedFileType type) async {
+    final id = _begin();
     final size = await _sizeOf(path);
-    if (size > 25 * 1024 * 1024) {
-      emit(state.copyWith(
-        phase: ScanPhase.failed,
-        failure: const ValidationFailure('file_too_large', code: 'FILE_TOO_LARGE'),
-      ));
+    if (!_current(id)) return;
+    if (size >
+        (path.toLowerCase().endsWith('.txt')
+                ? 6
+                : AppConfig.localMedia
+                ? 128
+                : 25) *
+            1024 *
+            1024) {
+      emit(
+        state.copyWith(
+          phase: ScanPhase.failed,
+          failure: const ValidationFailure(
+            'file_too_large',
+            code: 'FILE_TOO_LARGE',
+          ),
+        ),
+      );
       return;
     }
-    emit(state.copyWith(
-      uploading: true,
-      progress: 0,
-      phase: ScanPhase.uploading,
-      clearFailure: true,
-    ));
+    emit(
+      state.copyWith(
+        uploading: true,
+        progress: 0,
+        phase: ScanPhase.uploading,
+        clearFailure: true,
+      ),
+    );
+    if (AppConfig.localMedia && type == ScannedFileType.pdf) {
+      await _extractDocument(path, '');
+      return;
+    }
     final result = await _documents.upload(
       filePath: path,
       type: type,
-      onProgress: (value) => emit(state.copyWith(progress: value * 0.9)),
+      onProgress: (value) {
+        if (_current(id)) emit(state.copyWith(progress: value * 0.9));
+      },
     );
+    if (!_current(id)) return;
     result.fold(
-      (failure) => emit(state.copyWith(uploading: false, phase: ScanPhase.failed, failure: failure)),
-      (file) {
-        AppLogger.instance.log('scan', 'uploaded ${file.name} (${file.pages} pages)');
-        emit(state.copyWith(
+      (failure) => emit(
+        state.copyWith(
           uploading: false,
-          progress: 1,
-          activeFile: file,
-          phase: ScanPhase.ready,
-          recent: [file, ...state.recent.where((f) => f.id != file.id)],
-        ));
+          phase: ScanPhase.failed,
+          failure: failure,
+        ),
+      ),
+      (file) {
+        AppLogger.instance.log(
+          'scan',
+          'uploaded ${file.name} (${file.pages} pages)',
+        );
+        emit(
+          state.copyWith(
+            uploading: false,
+            progress: 1,
+            activeFile: file,
+            phase: ScanPhase.processing,
+            recent: [file, ...state.recent.where((f) => f.id != file.id)],
+          ),
+        );
         // The backend's text is only a starting point: if it is empty, garbled or
         // reversed, the document is read from rendered pages instead.
         unawaited(_extractDocument(path, file.extractedText));
@@ -222,22 +307,45 @@ class ScanCubit extends Cubit<ScanState> {
   Future<void> _extractDocument(String filePath, String backendText) async {
     // Remembered so a spoken "اقرأ" can extract on demand.
     _activePath = filePath;
-    emit(state.copyWith(phase: ScanPhase.processing, progress: 0.1));
-    final outcome = await _extraction.extract(
-      filePath: filePath,
-      backendText: backendText,
-      onProgress: (done, total) => emit(state.copyWith(
-        progress: total == 0 ? 0.5 : 0.1 + 0.9 * (done / total),
-      )),
+    final id = _generation;
+    emit(
+      state.copyWith(
+        phase: ScanPhase.processing,
+        uploading: false,
+        progress: 0.1,
+      ),
     );
-    if (isClosed) return;
-    if (!outcome.hasText) {
+    final ExtractionOutcome outcome;
+    try {
+      outcome = await _extraction.extract(
+        filePath: filePath,
+        backendText: backendText,
+        onProgress: (done, total) {
+          if (_current(id))
+            emit(
+              state.copyWith(
+                progress: total == 0 ? 0.5 : 0.1 + 0.9 * (done / total),
+              ),
+            );
+        },
+      );
+    } on Object {
+      if (_current(id))
+        reportFailure(const ServerFailure('تعذر قراءة المستند.'));
+      return;
+    }
+    if (!_current(id)) return;
+    if (!outcome.hasText &&
+        (outcome.pageTexts.isEmpty ||
+            filePath.toLowerCase().endsWith('.txt'))) {
       AppLogger.instance.log('scan', 'no text obtained (${outcome.problem})');
-      emit(state.copyWith(
-        phase: ScanPhase.failed,
-        failure: const ServerFailure('document_unreadable'),
-        progress: 0,
-      ));
+      emit(
+        state.copyWith(
+          phase: ScanPhase.failed,
+          failure: const ServerFailure('تعذر استخراج نص من المستند.'),
+          progress: 0,
+        ),
+      );
       return;
     }
     AppLogger.instance.log(
@@ -245,20 +353,25 @@ class ScanCubit extends Cubit<ScanState> {
       'text ready via ${outcome.method.name} (${outcome.text.length} chars, '
           '${outcome.pageTexts.length} pages)',
     );
-    emit(state.copyWith(
-      phase: ScanPhase.ready,
-      progress: 1,
-      extractedText: outcome.text,
-      extractionMethod: outcome.method,
-      pageTexts: outcome.pageTexts,
-      pageIndex: 0,
-    ));
+    emit(
+      state.copyWith(
+        phase: ScanPhase.ready,
+        progress: 1,
+        extractedText: outcome.text,
+        extractionMethod: outcome.method,
+        name: File(filePath).uri.pathSegments.last,
+        pageTexts: outcome.pageTexts,
+        pageIndex: 0,
+      ),
+    );
     // The document just became readable: say so, and say what can be done with
     // it. This is the single most valuable announcement in the app for a blind
     // user, who cannot see that anything loaded at all.
     await _voice.announceOptions(
       documentOptions,
-      heading: 'الملف اتحمل خلاص، فيه ${outcome.pageTexts.length} صفحة.',
+      heading:
+          'الملف اتحمل خلاص. ${outcome.pageTexts.length} صفحة. '
+          '${state.needsOcr ? "الصفحات المصورة بتتقري عند الطلب. قول جهز الكتاب كامل لتحليلها أونلاين." : ""}',
     );
   }
 
@@ -267,193 +380,280 @@ class ScanCubit extends Cubit<ScanState> {
   /// Deliberately *not* the document pipeline: an image has no text layer, so the
   /// only thing that can read it is the vision model.
   Future<void> scanImage(String path) async {
-    emit(state.copyWith(
-      uploading: false,
-      progress: 0.15,
-      phase: ScanPhase.processing,
-      clearFailure: true,
-    ));
+    final id = _begin();
+    emit(
+      state.copyWith(
+        uploading: false,
+        progress: 0.15,
+        phase: ScanPhase.processing,
+        clearFailure: true,
+      ),
+    );
     try {
       final raw = await File(path).readAsBytes();
+      if (!_current(id)) return;
       emit(state.copyWith(progress: 0.4));
       final outcome = await _extraction.extractImage(raw);
-      if (isClosed) return;
+      if (!_current(id)) return;
       if (!outcome.hasText) {
         AppLogger.instance.log('scan', 'image unreadable (${outcome.problem})');
-        emit(state.copyWith(
-          phase: ScanPhase.failed,
-          failure: const ServerFailure('image_unreadable'),
-          progress: 0,
-        ));
+        emit(
+          state.copyWith(
+            phase: ScanPhase.failed,
+            failure: const ServerFailure('image_unreadable'),
+            progress: 0,
+          ),
+        );
         _speak('مش قادر أقرا أي نص في الصورة دي.');
         return;
       }
-      emit(state.copyWith(
-        phase: ScanPhase.ready,
-        progress: 1,
-        extractedText: outcome.text,
-        extractionMethod: outcome.method,
-        pageTexts: outcome.pageTexts,
-        pageIndex: 0,
-      ));
+      emit(
+        state.copyWith(
+          phase: ScanPhase.ready,
+          progress: 1,
+          extractedText: outcome.text,
+          extractionMethod: outcome.method,
+          pageTexts: outcome.pageTexts,
+          pageIndex: 0,
+        ),
+      );
       // Speak the text, then the available actions.
-      _speak(outcome.text);
-      unawaited(_voice.announceOptions(
-        documentOptions,
-        heading: 'قريت الصورة خلاص.',
-      ));
+      await readAloud();
     } on Object catch (e) {
       AppLogger.instance.log('scan', 'image scan failed: $e');
-      if (isClosed) return;
-      emit(state.copyWith(
-        phase: ScanPhase.failed,
-        failure: ServerFailure('image_unreadable: $e'),
-      ));
+      if (!_current(id)) return;
+      emit(
+        state.copyWith(
+          phase: ScanPhase.failed,
+          failure: ServerFailure('image_unreadable: $e'),
+        ),
+      );
     }
   }
 
   // ------------------------------------------------------------------ reading
-  /// Reads the current page (or the whole text when there is only one) aloud.
-  Future<void> readAloud({int? pageIndex}) async {
-    // Reading the pages means the summary is no longer the active text.
-    if (state.summaryActive) emit(state.copyWith(summaryActive: false));
-    final pages = state.pageTexts.where((p) => p.trim().isNotEmpty).toList();
-    final text = pages.isEmpty ? state.extractedText : null;
-    final index = pageIndex ?? state.pageIndex;
-    final current = pages.isEmpty
-        ? text
-        : (index >= 0 && index < pages.length ? pages[index] : pages.first);
-    if (current == null || current.trim().isEmpty) {
-      _speak('لا يوجد نص مقروء.');
-      return;
-    }
-    emit(state.copyWith(reading: true, pageIndex: index));
-    AppLogger.instance.log('scan', 'reading aloud page ${index + 1} (${current.length} chars)');
-    await _tts.speak(current, localeCode: readingLocale);
-    if (isClosed) return;
-    emit(state.copyWith(reading: false));
+  int _turn = 0;
+  CancelToken? _token;
+  bool _prepared = false;
+  int _interrupt() {
+    _token?.cancel();
+    _token = null;
+    return ++_turn;
   }
 
-  /// Stops the reading immediately — the same contract as barge-in in Live Assist.
-  Future<void> stopReading() async {
+  bool _valid(int turn) => !isClosed && turn == _turn;
+
+  Future<void> readAloud({int? pageIndex}) async {
+    if (state.pageTexts.isEmpty) {
+      await _voice.announce('مفيش ملف مفتوح.');
+      return;
+    }
+    final index = pageIndex ?? state.pageIndex;
+    if (index < 0 || index >= state.pageTexts.length) {
+      await _voice.announce(
+        'الملف فيه ${state.pageTexts.length} صفحة. رقم الصفحة مش موجود.',
+      );
+      return;
+    }
+    final turn = _interrupt();
+    emit(
+      state.copyWith(
+        reading: true,
+        working: false,
+        summaryActive: false,
+        pageIndex: index,
+      ),
+    );
     try {
       await _tts.stop();
-    } on Object catch (e) {
-      AppLogger.instance.log('scan', 'stop reading failed: $e');
-    }
-    if (!isClosed) emit(state.copyWith(reading: false));
-    AppLogger.instance.log('scan', 'reading stopped');
-  }
-
-  Future<void> nextPage() => _movePage(1);
-  Future<void> previousPage() => _movePage(-1);
-
-  Future<void> _movePage(int delta) async {
-    if (state.summaryActive) emit(state.copyWith(summaryActive: false));
-    final pages = state.pageTexts;
-    if (pages.isEmpty) return;
-    final target = (state.pageIndex + delta).clamp(0, pages.length - 1);
-    if (target == state.pageIndex) return;
-    await stopReading();
-    emit(state.copyWith(pageIndex: target));
-    AppLogger.instance.log('scan', 'page ${target + 1}/${pages.length}');
-    await readAloud(pageIndex: target);
-  }
-
-  /// Free-form spoken question about the loaded document, answered by the active
-  /// cloud model from the extracted text (Gemini, or NVIDIA NIM when selected).
-  Future<void> answerAboutDocument(String question) async {
-    if (state.extractedText.trim().isEmpty) {
-      await _voice.announce('مفيش ملف مفتوح. ارفع ملف الأول وبعدين اسألني.');
-      return;
-    }
-    await _voice.announce('ثانية واحدة بدور في الملف...');
-    final answer = await _extraction.answerDocument(
-      context: state.extractedText,
-      question: question,
-    );
-    if (isClosed) return;
-    if (answer == null || answer.trim().isEmpty) {
-      await _voice.announce('مش قادر أجيب إجابة من الملف دلوقتي. جرب تاني.');
-      return;
-    }
-    AppLogger.instance.log('scan', 'document answer (${answer.length} chars)');
-    await _voice.announce(answer);
-  }
-
-  /// "اقرأ": speak what the user is looking at, right now.
-  ///
-  /// Three cases, in the order a user means them:
-  ///  * a summary is on screen and active → read the summary (that is what "اقرأ"
-  ///    means right after "لخّص");
-  ///  * text is loaded → read the current page;
-  ///  * nothing extracted yet → say so, extract, then read, rather than answering
-  ///    "no text" to a request the app can fulfil a second later.
-  Future<void> readCurrentPageAloud() async {
-    if (state.summaryActive && (state.summary?.trim().isNotEmpty ?? false)) {
-      await _voice.announce(state.summary!, force: true);
-      if (!isClosed) emit(state.copyWith(reading: true));
-      return;
-    }
-    if (state.extractedText.trim().isEmpty) {
+      if (!_valid(turn)) return;
+      var text = state.pageTexts[index];
       final path = _activePath;
-      if (state.activeFile == null || path == null) {
-        await _voice.announce('مفيش ملف مفتوح. ارفع ملف الأول وأنا أقراه لك.');
-        return;
+      if (text.isEmpty && path != null) {
+        final token = CancelToken();
+        _token = token;
+        text = await _extraction.pageAt(path, index, cancelToken: token) ?? '';
+        if (!_valid(turn)) return;
+        if (text.isNotEmpty) {
+          final pages = [...state.pageTexts]..[index] = text;
+          emit(
+            state.copyWith(pageTexts: pages, extractedText: pages.join('\n\n')),
+          );
+        }
       }
-      await _voice.announce('ثانية واحدة بقرألك الصفحة...');
-      await _extractDocument(path, state.activeFile?.extractedText ?? '');
-      if (isClosed) return;
-      if (state.extractedText.trim().isEmpty) {
-        await _voice.announce('مش قادر أقرا الملف ده دلوقتي. جرب تاني.');
-        return;
-      }
+      final line = text.trim().isEmpty
+          ? 'الصفحة ${index + 1} فاضية أو مش قادر أقراها.'
+          : state.pageTexts.length == 1
+          ? text
+          : 'صفحة ${index + 1}. $text';
+      await _tts.speak(line, localeCode: readingLocale);
+    } finally {
+      if (_valid(turn)) emit(state.copyWith(reading: false));
     }
-    await readAloud();
   }
 
-  /// Jump to a page the user asked for by number (1-based) and read it.
-  ///
-  /// Clamped rather than rejected: "روح الصفحة العاشرة" on a three-page document
-  /// should read the last page, not answer with an error.
-  Future<void> goToPage(int page) async {
-    final pages = state.pageTexts.where((p) => p.trim().isNotEmpty).toList();
+  Future<void> stopReading() async {
+    _interrupt();
+    if (!isClosed) emit(state.copyWith(reading: false, working: false));
+    await _tts.stop();
+  }
+
+  Future<void> nextPage() => goToPage(state.pageIndex + 2);
+  Future<void> previousPage() => goToPage(state.pageIndex);
+  Future<void> goToPage(int page) => readAloud(pageIndex: page - 1);
+
+  /// Reading an individual scan never starts a whole-book upload. Preparation
+  /// is explicit and cancellable. Preserve completed pages even on interruption.
+  Future<void> prepareBook() async {
+    final path = _activePath;
+    if (path == null || !state.needsOcr || state.working) return;
+    if (!_extraction.connected) {
+      await _voice.announce('قراءة الصفحات المصورة محتاجة خدمة رؤية متصلة.');
+      return;
+    }
+    final turn = _interrupt();
+    final pages = [...state.pageTexts];
+    final token = CancelToken();
+    _token = token;
+    emit(state.copyWith(working: true, reading: false, progress: 0));
+    try {
+      await _voice.announce('بجهز الصفحات المصورة. تقدر تقول توقف في أي وقت.');
+      int misses = 0;
+      for (int i = 0; i < pages.length; i++) {
+        if (!_valid(turn)) return;
+        if (pages[i].trim().isNotEmpty) continue;
+        final text = await _extraction.pageAt(path, i, cancelToken: token);
+        if (!_valid(turn)) return;
+        pages[i] = text ?? '';
+        misses = pages[i].isEmpty ? misses + 1 : 0;
+        emit(
+          state.copyWith(
+            pageTexts: List<String>.of(pages),
+            progress: (i + 1) / pages.length,
+          ),
+        );
+        if (misses >= 5 && i + 1 < pages.length) {
+          await _voice.announce(
+            'خمس صفحات ورا بعض مفيهاش نص مقروء. وقفت التجهيز عشان أوفر الباقة.',
+          );
+          return;
+        }
+      }
+      if (!_valid(turn)) return;
+      _prepared = true;
+      final missing = pages.where((p) => p.trim().isEmpty).length;
+      emit(state.copyWith(extractedText: pages.join('\n\n'), progress: 1));
+      await _voice.announce(
+        'خلصت التجهيز. قريت ${pages.length - missing} من ${pages.length} صفحة.',
+      );
+    } finally {
+      if (_valid(turn)) emit(state.copyWith(working: false));
+    }
+  }
+
+  Future<void> answerAboutDocument(String question) =>
+      _analyze(question.trim());
+  Future<void> summarizeDocument() => _analyze(null);
+
+  Future<void> _analyze(String? question) async {
+    if (state.working || question == '') return;
+    final pages = state.pageTexts;
     if (pages.isEmpty) {
       await _voice.announce('مفيش ملف مفتوح. ارفع ملف الأول.');
       return;
     }
-    final zeroBased = (page - 1).clamp(0, pages.length - 1);
-    await stopReading();
-    emit(state.copyWith(pageIndex: zeroBased));
-    AppLogger.instance.log('scan', 'jump to page ${zeroBased + 1}/${pages.length}');
-    await readAloud(pageIndex: zeroBased);
+    final missing = pages.where((p) => p.trim().isEmpty).length;
+    if (missing > 0 && !_prepared && state.needsOcr) {
+      await _voice.announce(
+        'فيه $missing صفحة محتاجة قراءة. قول جهز الكتاب كامل لو موافق تبعت الصفحات دي لخدمة الرؤية.',
+      );
+      return;
+    }
+    if (missing == pages.length) {
+      await _voice.announce('مافيش نص مقروء في الملف.');
+      return;
+    }
+    final turn = _interrupt();
+    final token = CancelToken();
+    _token = token;
+    emit(state.copyWith(working: true, reading: false, progress: 0));
+    try {
+      await _voice.announce(
+        question == null ? 'ثانية واحدة بلخصلك الملف...' : 'بدور في الملف...',
+      );
+      if (!_valid(turn)) return;
+      final text = StringBuffer();
+      for (int i = 0; i < pages.length; i++) {
+        if (pages[i].trim().isNotEmpty)
+          text.writeln('[صفحة ${i + 1}]\n${pages[i]}');
+      }
+      final history = state.chat.reversed.take(2).toList().reversed.join('\n');
+      final query = question == null
+          ? null
+          : history.isEmpty
+          ? question
+          : 'للتوضيح فقط، الحوار السابق مش مصدر: ${history.length > 3000 ? history.substring(history.length - 3000) : history}\nالسؤال الحالي: $question';
+      final result = await _extraction.analyzeBook(
+        text.toString(),
+        query,
+        token,
+      );
+      if (!_valid(turn)) return;
+      if (result == null || result.trim().isEmpty) {
+        await _voice.announce(
+          'تعذر تحليل الملف كله. راجع الاتصال وخدمة الرؤية.',
+        );
+        return;
+      }
+      final answer = missing == 0
+          ? result
+          : 'الإجابة من الصفحات المقروءة بس. $missing صفحة فاضية أو مش مقروءة. $result';
+      if (question == null) {
+        emit(state.copyWith(summary: answer, summaryActive: true));
+      } else {
+        emit(
+          state.copyWith(
+            chat: [
+              ...state.chat.skip(state.chat.length > 9 ? 1 : 0),
+              '$question\n$answer',
+            ],
+          ),
+        );
+      }
+      emit(state.copyWith(working: false, reading: true));
+      await _voice.announce(answer, force: true);
+    } finally {
+      if (_valid(turn)) emit(state.copyWith(working: false, reading: false));
+    }
   }
 
-  /// AI summary of the loaded document, spoken.
-  Future<void> summarizeDocument() async {
-    if (state.extractedText.trim().isEmpty) {
-      await _voice.announce('مفيش ملف مفتوح. ارفع ملف الأول وبعدين قوللي لخّص.');
+  Future<void> readCurrentPageAloud() async {
+    if (state.summaryActive && state.summary != null) {
+      final turn = _interrupt();
+      emit(state.copyWith(reading: true, working: false));
+      await _voice.announce(state.summary!, force: true);
+      if (_valid(turn)) emit(state.copyWith(reading: false));
       return;
     }
-    await _voice.announce('ثانية واحدة بلخصلك الملف...');
-    final summary = await _extraction.summarizeDocument(context: state.extractedText);
-    if (isClosed) return;
-    if (summary == null || summary.trim().isEmpty) {
-      await _voice.announce('مش قادر ألخص الملف دلوقتي. جرب تاني.');
+    if (state.phase == ScanPhase.processing || state.uploading) {
+      await _voice.announce('لسه بقرأ الملف.');
       return;
     }
-    AppLogger.instance.log('scan', 'summary (${summary.length} chars)');
-    // On screen AND spoken: the summary stays available for a later "اقرأ", and the
-    // user hears the whole thing without having to ask twice.
-    emit(state.copyWith(summary: summary, summaryActive: true));
-    await _voice.announce(summary);
+    await readAloud();
+  }
+
+  @override
+  Future<void> close() {
+    _interrupt();
+    _generation++;
+    return super.close();
   }
 
   /// Starting a pick knows it may take a while, and a blind user needs to be told
   /// that something is happening.
   Future<void> announcePick({required bool image}) => _voice.announce(
-        image ? 'اختر صورة من المعرض أو الكاميرا' : 'اختر ملف PDF أو مستنداً',
-      );
+    image ? 'اختر صورة من المعرض أو الكاميرا' : 'اختر ملف PDF أو مستنداً',
+  );
 
   /// Speaks a short line; failures are logged, never thrown into the UI thread.
   void _speak(String text) {
@@ -471,22 +671,26 @@ class ScanCubit extends Cubit<ScanState> {
 
   /// Camera/gallery capture of a document page also enters the PDF pipeline.
   Future<void> captureDocumentPage({required bool fromCamera}) async {
+    final id = _generation;
     final picker = ImagePicker();
     try {
       final shot = await picker.pickImage(
         source: fromCamera ? ImageSource.camera : ImageSource.gallery,
         imageQuality: 92,
       );
+      if (!_current(id)) return;
       if (shot == null) {
         emit(state.copyWith(phase: ScanPhase.idle));
         return;
       }
       await scanImage(shot.path);
     } on Object catch (e) {
-      emit(state.copyWith(
-        phase: ScanPhase.failed,
-        failure: ServerFailure('Camera unavailable: $e'),
-      ));
+      emit(
+        state.copyWith(
+          phase: ScanPhase.failed,
+          failure: ServerFailure('Camera unavailable: $e'),
+        ),
+      );
     }
   }
 
@@ -494,14 +698,18 @@ class ScanCubit extends Cubit<ScanState> {
     final result = await _documents.deleteFiles([id]);
     result.fold(
       (failure) => emit(state.copyWith(failure: failure)),
-      (_) => emit(state.copyWith(recent: state.recent.where((f) => f.id != id).toList())),
+      (_) => emit(
+        state.copyWith(recent: state.recent.where((f) => f.id != id).toList()),
+      ),
     );
   }
 
-  void clearActive() => emit(state.copyWith(phase: ScanPhase.idle, progress: 0));
+  void clearActive() =>
+      emit(state.copyWith(phase: ScanPhase.idle, progress: 0));
 
-  void reportFailure(Failure failure) =>
-      emit(state.copyWith(phase: ScanPhase.failed, uploading: false, failure: failure));
+  void reportFailure(Failure failure) => emit(
+    state.copyWith(phase: ScanPhase.failed, uploading: false, failure: failure),
+  );
 
   Future<int> _sizeOf(String path) async {
     try {

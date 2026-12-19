@@ -9,7 +9,6 @@ class ApiEndpoints {
   static const String logout = 'users/auth/logout/';
   static const String forgotPassword = 'users/auth/forgot-password/';
   static const String changePassword = 'users/auth/change-password/';
-  static const String googleToken = 'auth/google/token/';
 
   // profile & personalisation
   static const String profile = 'users/users/profile/';

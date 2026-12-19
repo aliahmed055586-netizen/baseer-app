@@ -37,16 +37,16 @@ class VoiceIntentParser {
       // one entry: hamza forms, ta-marbuta, alef-maqsura, harakat and tatweel.
       'اقف', 'أقف', 'وقف', 'وقّف', 'توقف', 'توقّف', 'قف', 'اوقف', 'أوقف',
       'اسكت', 'أسكت', 'اسكتم', 'اصمت', 'صمت', 'بس', 'خلاص', 'كفايه', 'كفاية',
-      'هدوء', 'اهدأ', 'اهدى', 'بلاش', 'ستوب',
+      'استني', 'استنا', 'استنى', 'ثانية واحدة', 'اسمعني', 'كفاية كده', 'هدوء', 'اهدأ', 'اهدى', 'بلاش', 'ستوب',
       'stop', 'please stop', 'quiet', 'silence', 'halt', 'pause', 'enough',
     ],
     VoiceIntent.resume: [
-      'كمل', 'أكمل', 'اكمل', 'استمر', 'تابع', 'رجع', 'كملان', 'continue', 'resume',
+      'كمل', 'كملي', 'كمللي', 'ارجع اوصف', 'ارجع للوصف', 'شغل الوصف تاني', 'أكمل', 'اكمل', 'استمر', 'تابع', 'رجع', 'كملان', 'continue', 'resume',
       'go on', 'carry on',
     ],
     VoiceIntent.readText: [
       'اقرأ', 'اقرا', 'اقرألي', 'اقرأ لي', 'اقرالي', 'مكتوب', 'مكتوب ايه', 'مكتوب إيه',
-      'النص', 'اقرأ النص', 'اقرا النص', 'read', 'read it', 'read the text', 'what does it say',
+      'اقرالي', 'اقرالي دي', 'اقريلي', 'اقري لي', 'اقراهالي', 'اقراهولي', 'النص', 'اقرأ النص', 'اقرا النص', 'read', 'read it', 'read the text', 'what does it say',
     ],
     // Explain: "describe this more fully / break it down / what happened". Stems,
     // not full phrases, because the user attaches anything to them ("اشرح الجزء
@@ -75,6 +75,30 @@ class VoiceIntentParser {
     return text.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
+  static final _wake = RegExp(r'^(?:يا بصير يا بصير|يا بصير|يابصير|بصير)(?: |$)');
+  static bool addressed(String text) => _wake.hasMatch(normalize(text));
+  static String withoutWake(String text) => normalize(text).replaceFirst(_wake, '').trim();
+
+  /// Common short words such as "بس" also occur in questions. Treat them
+  /// as interruptions only at the beginning of a request, not as conjunctions.
+  static final _stopWords = phrases[VoiceIntent.stop]!.map(normalize).toSet();
+  static bool _stop(String text) {
+    final command = text.replaceFirst(_wake, '').replaceFirst(
+        RegExp(r'^(?:لو سمحت|من فضلك|طيب|طب) '), '');
+    for (final word in _stopWords) {
+      if (word == 'بس' || word == 'خلاص' || word == 'بلاش') {
+        if (command == word || command.startsWith('$word ')) return true;
+      } else if (' $command '.contains(' $word ')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool cameraQuestion(String text) => RegExp(
+    r'(?:^| )(?:قدامي|قصادي|جنبي|يميني|شمالي|شايف|لونها|لونه|شايفه|ورايا|علي اليمين|علي الشمال)(?: |$)',
+  ).hasMatch(normalize(text));
+
   /// Classifies one recognised utterance.
   static VoiceIntent classify(String transcript) {
     final text = normalize(transcript);
@@ -86,8 +110,9 @@ class VoiceIntentParser {
     // does not swallow the rest: "خلاص وقف، اشرح الجزء ده" is a stop *and* an
     // explain (see [isUrgentStop] + [wantsExplanation]), so callers can stop and
     // then immediately explain instead of dropping half the sentence.
+    if (_stop(text)) return VoiceIntent.stop;
     for (final entry in phrases.entries) {
-      if (entry.key == VoiceIntent.explain) continue;
+      if (entry.key == VoiceIntent.explain || entry.key == VoiceIntent.stop) continue;
       for (final phrase in entry.value) {
         final needle = normalize(phrase);
         if (needle.isEmpty) continue;
@@ -118,7 +143,7 @@ class VoiceIntentParser {
     // "اشرح" is what the recogniser usually returns, but "شرح" appears when
     // it drops the leading alef, so the stem is matched without it.
     const stems = [
-      'اشرح', 'وضح', 'فسر', 'فهمن', 'بسط', 'تفصيل', 'اللي حصل',
+      'اوصفلي', 'اوصف لي', 'اوصف اللي', 'وصفلي', 'شايف ايه', 'اشرح', 'وضح', 'فسر', 'فهمن', 'بسط', 'تفصيل', 'اللي حصل',
       'explain', 'clarify', 'elaborate', 'break it down', 'more detail', 'what happened',
       'say it again', 'describe it again',
     ];
@@ -143,21 +168,7 @@ class VoiceIntentParser {
   ///  * it matches whole words only, so "بس" (enough) does not fire on "بستان"
   ///    and "قف" does not fire inside "وقف" by accident — every stop phrase is
   ///    checked as its own token, and multi-word entries as a substring.
-  static bool isUrgentStop(String transcript) {
-    final text = normalize(transcript);
-    if (text.isEmpty) return false;
-    final tokens = text.split(' ').toSet();
-    for (final phrase in phrases[VoiceIntent.stop]!) {
-      final needle = normalize(phrase);
-      if (needle.isEmpty) continue;
-      if (needle.contains(' ')) {
-        if (text.contains(needle)) return true;
-        continue;
-      }
-      if (tokens.contains(needle)) return true;
-    }
-    return false;
-  }
+  static bool isUrgentStop(String transcript) => _stop(normalize(transcript));
 
   /// True when the phrase asks the app to read text rather than describe a scene.
   static bool isReadRequest(String transcript) =>

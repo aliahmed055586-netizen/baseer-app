@@ -1,6 +1,7 @@
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 
+import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injector.dart';
 import '../../../../core/services/analytics_service.dart';
 import '../../../../core/services/permission_service.dart';
@@ -33,6 +34,7 @@ class _GlassesSetupScreenState extends State<GlassesSetupScreen> {
   @override
   void initState() {
     super.initState();
+    if (!AppConfig.demo) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final prefs = getIt<PrefsService>();
       if (!prefs.glassesAllSetShown) {
@@ -90,6 +92,7 @@ class _GlassesSetupScreenState extends State<GlassesSetupScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (!AppConfig.demo) return Scaffold(appBar: AppBar(), body: Center(child: Text('live_feature_unavailable'.tr())));
     return Scaffold(
       appBar: AppBar(title: Text('glasses_setup_title'.tr())),
       body: ListView(

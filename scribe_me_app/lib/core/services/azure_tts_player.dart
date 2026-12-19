@@ -1,246 +1,245 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'app_logger.dart';
-import 'egyptian_speech_chunker.dart';
+import '../config/app_config.dart';
 import 'egyptian_speech_config.dart';
-import 'tts_service.dart';
+import 'private_gateway.dart';
+import 'baseer_prompts.dart';
 
-/// Plays Egyptian-Arabic neural speech rendered by the TTS proxy as MP3.
-///
-/// The proxy (server-side, holding the Azure key) returns one MP3 per text
-/// chunk; this class fetches and plays them in order through `just_audio`.
-///
-/// Design rules, each one a bug it prevents:
-/// - **One generation.** `stop()`/`announce()` bump a generation counter, so a
-///   chunk fetched for an older utterance can never play over a newer one (the
-///   classic "it repeats the previous sentence after barge-in" bug).
-/// - **No repeats.** Each queued chunk is played once; the queue is cleared on
-///   interruption rather than replayed.
-/// - **Never silent, never crashing.** Offline, a proxy error, or a malformed
-///   response falls back to the on-device [TtsService] for that utterance, and
-///   every failure is logged with its cause.
-/// - **Sentence chunking.** Long text is split so the first sentence can start
-///   while the rest is still being fetched (lower time-to-first-audio).
+/// Play only through TtsService: it owns interruption, echo protection and
+/// local fallback. The proxy chooses Hamsa (WAV) or Azure (MP3).
 class AzureTtsPlayer {
+  final PrivateGateway? gateway;
   AzureTtsPlayer({
-    required TtsService fallback,
+    this.gateway,
     Dio? dio,
-    AudioPlayer? player,
     String? baseUrl,
-  })  : _fallback = fallback,
-        _dio = dio ??
-            Dio(BaseOptions(
-              connectTimeout: const Duration(seconds: 8),
-              receiveTimeout: const Duration(seconds: 20),
-              responseType: ResponseType.bytes,
-            )),
-        _player = player ?? AudioPlayer(),
-        _baseUrl = baseUrl ?? const String.fromEnvironment('TTS_PROXY_URL');
+    this.config = const EgyptianSpeechConfig(),
+    this.enabled = false,
+    this.allowDeviceFallback = false,
+  }) : _dio = dio ?? Dio(),
+       _base = (baseUrl ?? (AppConfig.accounts ? '' : const String.fromEnvironment('TTS_PROXY_URL')))
+           .trim()
+           .replaceFirst(RegExp(r'/+$'), '');
 
-  final TtsService _fallback;
   final Dio _dio;
-  final AudioPlayer _player;
-  final String _baseUrl;
+  final String _base;
+  EgyptianSpeechConfig config;
+  bool enabled;
+  bool allowDeviceFallback;
+  String? lastFailure;
+  // Only real playback, never an HTTP request, should arm the echo guard.
+  void Function(bool)? playback;
+  bool realtime = false;
+  AudioPlayer? _promptPlayer;
 
-  /// True while a neural utterance is sounding (mirrors [TtsService.speaking]
-  /// so barge-in code has one signal regardless of the engine that spoke).
-  final ValueNotifier<bool> speaking = ValueNotifier<bool>(false);
+  Future<bool> playPrompt(BaseerPrompt prompt, bool Function() current) =>
+      playAsset(prompt.path, current);
 
-  EgyptianSpeechConfig _config = const EgyptianSpeechConfig();
-
-  int _generation = 0;
-  bool _paused = false;
-
-  /// The chunks of the utterance currently playing, kept for replay.
-  List<String> _lastChunks = const [];
-
-  /// The last text spoken, so `replay()` can re-synthesize after a restart.
-  String _lastText = '';
-
-  bool get hasProxy => _baseUrl.isNotEmpty;
-  EgyptianSpeechConfig get config => _config;
-
-  /// Applies new settings immediately: the next utterance uses them, and an
-  /// utterance in flight is restarted with the new voice so the change is
-  /// audible right away instead of after the current sentence.
-  Future<void> applyConfig(EgyptianSpeechConfig config) async {
-    if (config == _config) return;
-    _config = config;
-    AppLogger.instance.log('azure_tts', 'config → $config');
-    if (speaking.value && _lastText.isNotEmpty) {
-      final text = _lastText;
-      await speak(text, interrupt: true);
-    }
-  }
-
-  /// Speaks [text] with the neural voice, falling back to the device engine.
-  ///
-  /// [interrupt] cuts whatever is playing first (announcements) instead of
-  /// waiting for it (narration).
-  Future<bool> speak(String text, {bool interrupt = true}) async {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return false;
-    if (!hasProxy) return _fallback.speak(text);
-
-    if (interrupt) await stop();
-    final generation = _generation;
-    _lastText = trimmed;
-    final chunks = EgyptianSpeechChunker.split(trimmed);
-    _lastChunks = chunks;
-    if (chunks.isEmpty) return false;
-
-    speaking.value = true;
-    var played = 0;
+  Future<bool> playAsset(String path, bool Function() current, {bool scene = false}) async {
+    if (!current()) return false;
+    final player = _promptPlayer ??= AudioPlayer();
     try {
-      for (final chunk in chunks) {
-        if (generation != _generation) {
-          AppLogger.instance.log('azure_tts', 'chunk dropped (interrupted)');
-          break;
-        }
-        final file = await _synthesize(chunk);
-        if (file == null) {
-          // One failed chunk ends the neural attempt: the rest of the
-          // utterance goes to the device engine rather than playing half of it
-          // and stopping mid-sentence.
-          throw _ProxyUnavailable('chunk ${EgyptianSpeechChunker.preview(chunk)}');
-        }
-        if (generation != _generation) {
-          _safeDelete(file);
-          break;
-        }
-        await _player.setFilePath(file.path);
-        if (generation != _generation) break;
-        await _player.play();
-        // Pause and resume continue here: play() returns when the chunk ends.
-        played++;
-        _safeDelete(file);
-      }
-      return played > 0;
-    } on _ProxyUnavailable catch (e) {
-      AppLogger.instance.log('azure_tts', 'proxy unavailable ($e) → device TTS');
-      return _fallback.speak(trimmed);
-    } on Object catch (e) {
-      AppLogger.instance.log('azure_tts', 'playback failed: $e → device TTS');
-      return _fallback.speak(trimmed);
-    } finally {
-      if (generation == _generation) speaking.value = false;
+      final duration = await player.setAsset(path)
+          .timeout(Duration(milliseconds: scene ? 850 : 1800));
+      if (!current()) return false;
+      final speed = scene ? switch (config.pace) {
+        SpeechPace.slow => 0.90,
+        SpeechPace.normal => 1.0,
+        SpeechPace.fast => 1.12,
+      } : 1.0;
+      if (player.speed != speed) await player.setSpeed(speed).timeout(const Duration(milliseconds: 650));
+      if (!current()) return false;
+      playback?.call(true);
+      await player.play().timeout(playbackLimit(duration, speed));
+      if (!identical(_promptPlayer, player)) return false;
+      if (player.processingState != ProcessingState.completed) return false;
+      await player.pause().timeout(const Duration(milliseconds: 650));
+      // Expiry forbids starting stale audio; it doesn't undo audio already
+      // heard. Treating a completed clip as missed would repeat it every frame.
+      return scene || current();
+    } on Object {
+      if (current()) await _halt(player);
+      return false;
     }
   }
 
-  /// Fetches one chunk as MP3 and writes it to the cache dir, or null on error.
-  Future<File?> _synthesize(String chunk) async {
+  static Duration playbackLimit(Duration? length, double speed) =>
+      (length ?? const Duration(seconds: 20)) * (1 / speed) +
+          const Duration(seconds: 2);
+
+  Future<void> _halt(AudioPlayer player) async {
+    try {
+      await player.stop().timeout(const Duration(milliseconds: 650));
+    } on Object { /* a stalled platform stop must not block new input */ }
+  }
+
+  AudioPlayer? _player;
+  CancelToken? _request;
+  DateTime? _retryAt;
+  int _played = 0;
+  int get completedChunks => _played;
+  void retryPreview() {
+    _retryAt = null;
+    lastFailure = null;
+  }
+  bool get hasProxy => gateway?.supports('tts') ?? AppConfig.validBackend(_base);
+  bool get available =>
+      enabled && hasProxy && (_retryAt?.isAfter(DateTime.now()) != true);
+
+  Future<void> applyConfig(EgyptianSpeechConfig next) async {
+    config = next;
+  }
+
+  Future<(List<int>, bool)?> _fetch(String text, CancelToken token) async {
+    final timer = Timer(
+      Duration(milliseconds: allowDeviceFallback ? (realtime ? 1600 : 3500) : 7500),
+      () => token.cancel('speech deadline'),
+    );
     try {
       final response = await _dio.post<List<int>>(
-        '$_baseUrl/tts',
+        gateway != null ? '${PrivateGateway.root}/tts' : '$_base/tts',
+        cancelToken: token,
         data: {
-          'text': chunk,
-          'voice': _config.voice.azureId,
-          'rate': _config.azureRate,
-          'pitch': _config.pitch,
-          'sentence_pause': _config.sentencePause,
+          'text': text,
+          'voice': config.voice.azureId,
+          'rate': config.azureRate,
+          'sentence_pause': config.sentencePause,
+          'pitch': config.pitch,
         },
-        options: Options(responseType: ResponseType.bytes),
+        options: Options(
+          responseType: ResponseType.bytes,
+          followRedirects: false,
+          headers: {'Cache-Control': 'no-store', if(gateway!=null) ...await gateway!.headers().timeout(const Duration(milliseconds: 1500))},
+        ),
       );
       final bytes = response.data;
-      if (bytes == null || bytes.isEmpty) {
-        AppLogger.instance.log('azure_tts', 'empty audio for a chunk');
+      final type = response.headers.value('content-type')?.split(';').first.trim().toLowerCase();
+      if (bytes == null ||
+          bytes.length <= 44 ||
+          bytes.length > 8000000 ||
+          (type != 'audio/wav' && type != 'audio/mpeg'))
         return null;
-      }
-      final dir = await getTemporaryDirectory();
-      // The proxy may answer with Hamsa WAV or Azure MP3; both decoders sniff
-      // the container from the bytes, so the extension is only a label. Keep it
-      // honest by reading the engine the proxy reports.
-      final engine = response.headers.value('X-TTS-Engine') ?? 'azure';
-      final ext = engine == 'hamsa' ? 'wav' : 'mp3';
-      final file = File(
-        '${dir.path}/tts_${DateTime.now().microsecondsSinceEpoch}.$ext',
-      );
-      await file.writeAsBytes(bytes, flush: true);
-      return file;
+      lastFailure = null;
+      return (bytes, type == 'audio/wav');
     } on DioException catch (e) {
-      AppLogger.instance.log(
-        'azure_tts',
-        'proxy HTTP error: status=${e.response?.statusCode} type=${e.type.name}',
-      );
+      if (identical(_request, token) && (!token.isCancelled || token.cancelError?.error == 'speech deadline')) {
+        lastFailure = switch (e.response?.statusCode) {
+          429 => 'وصلت لحد استخدام الصوت. راجع الباقة أو جرّب بعد شوية.',
+          401 || 403 => 'اتأكد من تسجيل الدخول وجرب تاني.',
+          _ => 'خدمة الصوت ما ردّتش. راجع الاتصال وجرب تاني.',
+        };
+        if (allowDeviceFallback) {
+          _retryAt = DateTime.now().add(const Duration(seconds: 15));
+        }
+        if (e.response?.statusCode == 429) {
+          _retryAt = DateTime.now().add(const Duration(minutes: 1));
+        }
+      }
       return null;
-    } on Object catch (e) {
-      AppLogger.instance.log('azure_tts', 'synthesis failed: $e');
+    } on Object {
       return null;
+    } finally {
+      timer.cancel();
     }
   }
 
-  /// Pauses playback; the queue position is kept so [resume] continues.
-  Future<void> pause() async {
-    _paused = true;
+  /// Number of completed chunks. Never replay the completed prefix on fallback.
+  Future<int> play(List<String> chunks, bool Function() current) async {
+    if (!available || chunks.isEmpty || !current()) return 0;
+    final token = CancelToken();
+    _request = token;
+    var done = 0;
+    bool active() => current() && enabled && identical(_request, token);
     try {
-      await _player.pause();
-    } on Object catch (e) {
-      AppLogger.instance.log('azure_tts', 'pause failed: $e');
+      var next = _fetch(chunks.first, token);
+      while (active() && done < chunks.length) {
+        // A scene can expire before synthesis finishes. Release the queue
+        // promptly rather than blocking newer descriptions for ten seconds.
+        final watch = Timer.periodic(const Duration(milliseconds: 100), (_) {
+          if (!active()) token.cancel('superseded');
+        });
+        final (List<int>, bool)? audio;
+        try {
+          audio = await next;
+        } finally {
+          watch.cancel();
+        }
+        if (!active()) break;
+        if (audio == null) throw StateError('speech unavailable');
+        final dir = await getTemporaryDirectory();
+        final wav = audio.$2;
+        final file = File(
+          '${dir.path}/baseer_${DateTime.now().microsecondsSinceEpoch}.${wav ? 'wav' : 'mp3'}',
+        );
+        try {
+          await file.writeAsBytes(audio.$1);
+          if (!active()) break;
+          final player = _player ??= AudioPlayer();
+          final duration = await player
+              .setFilePath(file.path)
+              .timeout(const Duration(seconds: 2));
+          if (!active()) break;
+          // Azure already applied the SSML rate on the server.
+          await player.setSpeed(
+            wav
+                ? switch (config.pace) {
+                    SpeechPace.slow => 0.88,
+                    SpeechPace.normal => 1.0,
+                    SpeechPace.fast => 1.18,
+                  }
+                : 1.0,
+          ).timeout(const Duration(milliseconds: 650));
+          if (!active()) break;
+          if (done + 1 < chunks.length) next = _fetch(chunks[done + 1], token);
+          playback?.call(true);
+          await player.play().timeout(playbackLimit(duration, player.speed));
+          if (!active()) break;
+          if (player.processingState != ProcessingState.completed)
+            throw StateError('playback interrupted');
+          playback?.call(false);
+          done++;
+          _played++;
+          // just_audio stays in playing state at end of stream. Prevent autoplay
+          // on setFilePath before checking freshness of the following chunk.
+          await player.pause().timeout(const Duration(milliseconds: 650));
+        } finally {
+          try {
+            await file.delete();
+          } on FileSystemException {
+            /* already removed */
+          }
+        }
+      }
+    } on Object {
+      if (active()) lastFailure ??= 'تعذّر تشغيل الصوت المصري.';
+    } finally {
+      if (identical(_request, token)) await stop();
     }
+    return done;
   }
 
-  Future<void> resume() async {
-    if (!_paused) return;
-    _paused = false;
-    try {
-      await _player.play();
-    } on Object catch (e) {
-      AppLogger.instance.log('azure_tts', 'resume failed: $e');
-    }
-  }
-
-  /// Replays the last utterance from the start (the "أعد" control).
-  Future<bool> replay() async {
-    if (_lastText.isEmpty) return false;
-    final text = _lastText;
-    return speak(text, interrupt: true);
-  }
-
-  /// Stops playback and cancels the queue. Any in-flight fetch for the current
-  /// utterance is discarded when it returns (generation mismatch).
   Future<void> stop() async {
-    _generation++;
-    _paused = false;
-    speaking.value = false;
+    _request?.cancel();
+    _request = null;
     try {
-      await _player.stop();
-    } on Object catch (_) {}
+      await Future.wait([
+        if (_promptPlayer != null) _halt(_promptPlayer!),
+        if (_player != null) _halt(_player!),
+      ]);
+    } on Object {
+      /* engine already released */
+    }
   }
-
-  /// Chunks that are still queued for the current utterance (for tests/logs).
-  List<String> get pendingChunks => List.unmodifiable(_lastChunks);
 
   Future<void> dispose() async {
     await stop();
-    try {
-      await _player.dispose();
-    } on Object catch (_) {}
-  }
-
-  static void _safeDelete(File file) {
-    try {
-      if (file.existsSync()) file.deleteSync();
-    } on Object catch (_) {}
+    await _promptPlayer?.dispose();
+    await _player?.dispose();
+    _dio.close(force: true);
   }
 }
-
-class _ProxyUnavailable implements Exception {
-  _ProxyUnavailable(this.chunk);
-  final String chunk;
-
-  @override
-  String toString() => 'proxy unavailable for $chunk';
-}
-
-/// Deterministic jitter helper used by the queue when retrying a chunk.
-/// Exposed as a tiny utility rather than inlined so the retry policy is
-/// testable without a network.
-double retryDelaySeconds(int attempt) =>
-    math.min(4.0, math.pow(2, attempt).toDouble() * 0.5);

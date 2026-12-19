@@ -1,0 +1,134 @@
+name: Android app
+on:
+  push:
+    branches: [arena/c7d0beca-baseer-app]
+    paths: ['scribe_me_app/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: scribe_me_app
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Compile Android
+        env:
+          ORG_GRADLE_PROJECT_baseerPlus: 'true'
+        run: |
+          set -o pipefail
+          flutter build apk --release --dart-define=BASEER_PLUS=true 2>&1 | tee /tmp/compile.log || {
+            grep -v "^\[=" /tmp/compile.log | tail -120 | python3 ../.github/report.py
+            exit 1
+          }
+      - name: Verify Android package
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk Baseer-1.4.3.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$tools" verify --verbose Baseer-1.4.3.apk
+          unzip -tq Baseer-1.4.3.apk
+          sha256sum Baseer-1.4.3.apk > Baseer.sha256
+          echo "::notice::$(cat Baseer.sha256) $(stat -c %s Baseer-1.4.3.apk) bytes"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Baseer-Android
+          path: |
+            scribe_me_app/Baseer-1.4.3.apk
+            scribe_me_app/Baseer.sha256
+          if-no-files-found: error
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: scribe_me_app
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - id: analyze
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analysis.log || {
+            grep -iE 'error|^  •' /tmp/analysis.log | head -80 | python3 ../.github/report.py
+            exit 1
+          }
+      - id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          flutter test --reporter expanded 2>&1 | tee /tmp/tests.log || {
+            grep -E -A 10 '\[E\]|Expected:|EXCEPTION|: Error:' /tmp/tests.log | head -180 | python3 ../.github/report.py
+            exit 1
+          }
+          echo "::notice::$(tail -1 /tmp/tests.log)"
+        timeout-minutes: 10
+      - name: Require passing tests and analysis
+        if: steps.analyze.outcome != 'success' || steps.tests.outcome != 'success'
+        run: exit 1
+  gateway-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check deployed gateway health and anonymous access
+        run: |
+          node <<'JS'
+          const base = 'https://baseer-api.vercel.app/api/';
+          (async () => {
+            const request = path => fetch(base + path, {signal: AbortSignal.timeout(20000), redirect: 'manual'});
+            const health = await request('health');
+            const status = await request('status');
+            const data = await health.json().catch(() => ({}));
+            console.log(`::notice::Health ${health.status}; version ${Number(data?.version)}; anonymous status ${status.status}`);
+            if (!health.ok || data?.service !== 'baseer-api' || data.version !== 2 || status.status !== 401) process.exitCode = 1;
+          })().catch(e => {console.log(`::error::Gateway connection: ${e.cause?.code || e.name}`); process.exitCode = 1;});
+          JS
+  emulator:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Baseer-Android
+      - name: Check delivered package
+        run: sha256sum -c Baseer.sha256
+      - name: Enable Android emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install Baseer-1.4.3.apk
+            adb shell dumpsys package com.scribe_me.app.live143 | grep 'versionName=1.4.3'
+            adb shell am start -W -n com.scribe_me.app.live143/com.scribe_me.app.MainActivity
+            sleep 12
+            adb shell pidof com.scribe_me.app.live143
+            adb shell dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity).*com.scribe_me.app.live143'

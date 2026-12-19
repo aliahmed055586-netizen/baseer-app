@@ -7,7 +7,7 @@ import 'app_theme.dart';
 /// Custom vector graphics for Baseer.
 ///
 /// Two rules govern all of them:
-///  * they are **decorative** — every painter is wrapped in [ExcludeSemantics] by
+///  * they are **decorative** — decorative painters are excluded by
 ///    its host widget, because a screen reader announcing "graphic" between a
 ///    heading and a button is noise, not information;
 ///  * they are **cheap** — no images, no assets, one repaint per animation frame,
@@ -165,24 +165,21 @@ class BaseerViewfinderFrame extends StatelessWidget {
   final Widget? child;
 
   @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-        child: SizedBox(
-          height: height,
-          width: double.infinity,
+  Widget build(BuildContext context) => ConstrainedBox(
+          constraints:BoxConstraints(minHeight:height,minWidth:double.infinity),
           child: CustomPaint(
             painter: _ViewfinderPainter(color: color ?? AppColors.cyan),
-            child: Center(
+            child: Center(heightFactor:1,
               child: child ??
                   (label == null
                       ? const SizedBox.shrink()
                       : Text(
                           label!,
                           textAlign: TextAlign.center,
-                          style: AppTypography.label.copyWith(color: AppColors.textMid),
+                          style: AppTypography.label.copyWith(color: AppColors.textMidOf(context)),
                         )),
             ),
           ),
-        ),
       );
 }
 
@@ -307,7 +304,17 @@ class _Ticker extends StatefulWidget {
 
 class _TickerState extends State<_Ticker> with SingleTickerProviderStateMixin {
   late final AnimationController _controller =
-      AnimationController(vsync: this, duration: _Ticker.period)..repeat();
+      AnimationController(vsync: this, duration: _Ticker.period);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.of(context) || MediaQuery.maybeDisableAnimationsOf(context) == true) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
 
   @override
   void dispose() {
@@ -316,10 +323,10 @@ class _TickerState extends State<_Ticker> with SingleTickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
+  Widget build(BuildContext context) => RepaintBoundary(child:AnimatedBuilder(
         animation: _controller,
         builder: (_, __) => widget.builder(_controller.value),
-      );
+      ));
 }
 
 class _EmblemPainter extends CustomPainter {
