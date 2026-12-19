@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
@@ -76,7 +77,7 @@ class ObjectDetectionPlugin(
                         val image = InputImage.fromFilePath(context, Uri.fromFile(File(path)))
                         val task = detector.process(image)
                         val detected =
-                            task.get(20, TimeUnit.SECONDS)
+                            Tasks.await(task, 20, TimeUnit.SECONDS)
                         val width = image.width.toFloat().coerceAtLeast(1f)
                         val height = image.height.toFloat().coerceAtLeast(1f)
                         val out = detected.mapNotNull { obj ->
