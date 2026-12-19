@@ -1045,6 +1045,9 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       return;
     }
     if (!fast.hasText || _stale(generation) || state.stage != LiveStage.live) return;
+    // Walking Mode is hazard-only: a distant object label would contradict
+    // the mobility cadence, so only close/near detections interrupt it.
+    if (state.walkingMode && fast.proximity == ProximityLevel.none) return;
     final text = fast.text!;
     if (text == _lastSpokenLine) return;
     _lastSpokenLine = text;
@@ -1055,6 +1058,7 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
           text: text,
           elapsedSeconds: state.elapsed,
           source: 'fast',
+          priority: fast.proximity != ProximityLevel.none,
         ),
       ],
       clearNotice: true,
@@ -1089,12 +1093,13 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       // [_fastInterimDelay], first speak the instant on-device label line so
       // the user is never left in silence, then speak the rich description
       // when it lands (the repeat guard below suppresses it if it turns out
-      // to be the same sentence). Skipped in Walking Mode, where a label
-      // line could contradict the hazard-only cadence, and skipped when the
-      // user already chose on-device descriptions (that path *is* the fast
-      // line).
+      // to be the same sentence). Skipped when the user already chose
+      // on-device descriptions (that path *is* the fast line).
       VisionDescription description;
-      final useInterim = !state.walkingMode &&
+      // In Walking Mode the interim is hazard-only (see _speakFastInterim):
+      // a close/near on-device detection is spoken at once, everything else
+      // waits for the cloud sentence.
+      final useInterim =
           _vision.preference != VisionProviderPreference.onDevice;
       if (useInterim) {
         final raced = await Future.any<Object?>([

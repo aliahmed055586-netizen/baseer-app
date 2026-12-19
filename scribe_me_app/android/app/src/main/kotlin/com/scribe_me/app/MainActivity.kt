@@ -275,6 +275,9 @@ class MainActivity : FlutterFragmentActivity() {
 
         // Phone control: accessibility automation, wake word, bubble, notifications.
         DeviceControlPlugin.getInstance(this, this).setupChannels(flutterEngine)
+
+        // On-device object detection (fast live-description tier).
+        ObjectDetectionPlugin.getInstance(this, this).setupChannels(flutterEngine)
     }
 
     // ------------------------------------------------------------------ audio fx

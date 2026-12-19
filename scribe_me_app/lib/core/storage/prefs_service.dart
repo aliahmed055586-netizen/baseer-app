@@ -37,6 +37,7 @@ class PrefsService {
   static const String _kVibrationAlerts = 'vibration_alerts';
   static const String _kVoiceUiGuidance = 'voice_ui_guidance';
   static const String _kGlobalVoice = 'global_voice';
+  static const String _kDetectorConfidence = 'detector_confidence';
   static const String _kWakeWord = 'wake_word_enabled';
   static const String _kOverlayBubble = 'overlay_bubble_enabled';
 
@@ -142,6 +143,12 @@ class PrefsService {
   /// Always-listening voice navigation across the whole app.
   bool get globalVoice => _prefs.getBool(_kGlobalVoice) ?? true;
   Future<void> setGlobalVoice(bool value) => _prefs.setBool(_kGlobalVoice, value);
+
+  /// On-device detector confidence threshold (0.3–0.9). Lower = hears more,
+  /// including false alarms; higher = quieter, surer detections.
+  double get detectorConfidence => _prefs.getDouble(_kDetectorConfidence) ?? 0.45;
+  Future<void> setDetectorConfidence(double value) =>
+      _prefs.setDouble(_kDetectorConfidence, value);
 
   /// Wake word ("يا بصير") background service. Off by default until the user
   /// opts in: it keeps the microphone open, which costs battery and must be a

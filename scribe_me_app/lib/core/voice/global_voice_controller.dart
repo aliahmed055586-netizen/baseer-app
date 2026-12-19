@@ -11,6 +11,7 @@ import '../services/voice_ui_service.dart';
 import 'ai_action_router.dart';
 import 'ai_voice_action_executor.dart';
 import 'device_voice_parser.dart';
+import 'voice_task.dart';
 import 'voice_action.dart';
 import 'voice_command.dart';
 
@@ -58,6 +59,47 @@ class GlobalVoiceController {
   /// Handed to Live Assist: stop talking *and* pause its narration loop, cancelling
   /// any in-flight vision request.
   Future<void> Function()? onLiveStop;
+
+  /// Runs a multi-step phone task ("افتح واتساب وابعت لأحمد…"). Wired by the
+  /// shell to the confirmation-gated task runner.
+  Future<void> Function(VoiceTask task)? onDeviceTask;
+
+  /// A spoken yes/no question currently waiting for its answer (the task
+  /// runner's send confirmation). The next final transcript resolves it
+  /// instead of being routed as a command.
+  Completer<bool>? _pendingConfirm;
+
+  bool get confirmPending => _pendingConfirm != null;
+
+  /// True for the Egyptian/English affirmations a confirmation answer uses.
+  static bool affirmativeAnswer(String transcript) {
+    final text = VoiceIntentParser.normalize(transcript);
+    const words = {
+      'ايوه', 'ايوا', 'تمام', 'موافق', 'اكيد', 'نعم', 'ابعت', 'اتصل',
+      'yes', 'ok', 'okay', 'sure', 'send', 'call',
+    };
+    return text.split(' ').any(words.contains);
+  }
+
+  /// Asks [questionAr] aloud and waits (max 12 s) for the user's spoken
+  /// answer on the same recogniser — no second microphone, no crosstalk with
+  /// normal routing. Silence or "لا" means no. Used by the task runner's
+  /// send/call gate; an urgent "توقف" also resolves it negatively at once.
+  Future<bool> confirmAction(String questionAr) async {
+    await _voice.announce(questionAr, force: true);
+    if (!started) await start();
+    final completer = Completer<bool>();
+    final previous = _pendingConfirm;
+    if (previous != null && !previous.isCompleted) previous.complete(false);
+    _pendingConfirm = completer;
+    try {
+      return await completer.future.timeout(const Duration(seconds: 12));
+    } on TimeoutException {
+      return false;
+    } finally {
+      if (identical(_pendingConfirm, completer)) _pendingConfirm = null;
+    }
+  }
 
   /// The AI natural-language router and the executor that runs its decisions.
   /// Left null in tests and on platforms without a recogniser; the deterministic
@@ -120,6 +162,11 @@ class GlobalVoiceController {
   /// what makes barge-in impossible, and the gate in [onRecognised] already keeps
   /// the app from mistaking its own voice for a request.
   Future<void> _handleUrgentStop(String transcript) async {
+    // A stop word while a confirmation is pending answers it with "no" at
+    // once — waiting out the timeout while talking over the user is wrong.
+    final pending = _pendingConfirm;
+    if (pending != null && !pending.isCompleted) pending.complete(false);
+    _pendingConfirm = null;
     final wasSpeaking = speaking.value;
     _lastCommand = VoiceCommand(type: VoiceCommandType.stop, transcript: transcript);
     await _voice.stop();
@@ -248,6 +295,19 @@ class GlobalVoiceController {
       return;
     }
 
+    // 1b. A confirmation is pending (task runner asking before it sends):
+    //     this transcript is its answer, not a new command.
+    final pendingConfirm = _pendingConfirm;
+    if (pendingConfirm != null) {
+      _pendingConfirm = null;
+      pendingConfirm.complete(affirmativeAnswer(transcript));
+      AppLogger.instance.log(
+        'voice',
+        'confirmation answered: "$transcript" -> ${affirmativeAnswer(transcript)}',
+      );
+      return;
+    }
+
     // 2. Phrases the deterministic parser knows run locally: instant, and they
     //    keep working with no network at all.
     final command = AppVoiceParser.parse(transcript);
@@ -261,6 +321,17 @@ class GlobalVoiceController {
 
     if (command.isNavigation) {
       await _runLocalCommand(command);
+      return;
+    }
+
+    // 2b. Multi-step phone tasks first: "افتح واتساب وابعت لأحمد…" must run as
+    //     one gated sequence, not as whichever single action a segment parses
+    //     to. The parser only claims clearly multi-action utterances.
+    final task = TaskVoiceParser.parse(transcript);
+    final taskHandler = onDeviceTask;
+    if (task != null && taskHandler != null) {
+      AppLogger.instance.log('voice', 'phone task (${task.steps.length} steps)');
+      await taskHandler(task);
       return;
     }
 

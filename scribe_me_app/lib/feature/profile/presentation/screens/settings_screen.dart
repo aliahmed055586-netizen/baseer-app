@@ -177,6 +177,42 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ])
                       _providerCard(option.$1, option.$2, option.$3, option.$4, option.$5),
+                    const SizedBox(height: 8),
+                    StatefulBuilder(
+                      builder: (context, setLocal) {
+                        final vision = getIt<VisionService>();
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'detector_sensitivity'.tr(),
+                              style: AppTypography.bodySmall,
+                            ),
+                            Slider(
+                              value: vision.objectConfidence,
+                              min: 0.3,
+                              max: 0.9,
+                              divisions: 12,
+                              label:
+                                  '${(vision.objectConfidence * 100).round()}%',
+                              onChanged: (value) async {
+                                vision.setObjectConfidence(value);
+                                await getIt<PrefsService>()
+                                    .setDetectorConfidence(
+                                  vision.objectConfidence,
+                                );
+                                setLocal(() {});
+                              },
+                            ),
+                            Text(
+                              'detector_sensitivity_desc'.tr(),
+                              style: AppTypography.bodySmall
+                                  .copyWith(color: AppColors.textLow),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
                   ],
                 ),
               ),

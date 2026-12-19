@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show compute, visibleForTesting;
+import 'package:flutter/services.dart';
 import 'package:google_mlkit_image_labeling/google_mlkit_image_labeling.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
@@ -68,6 +69,120 @@ class VisionDescription {
   final ProximityLevel proximity;
 
   bool get hasText => text != null && text!.trim().isNotEmpty;
+}
+
+/// One object found by the on-device detector, with its box as fractions of
+/// the frame (0..1). The box is what a label-only detector lacks: it gives
+/// *where* (left/ahead/right) and a rough *how far* (box height), which is
+/// what a blind user walking toward something actually needs.
+class DetectedObject {
+  const DetectedObject({
+    required this.label,
+    required this.confidence,
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+  });
+
+  /// ML Kit category label, e.g. 'Car', 'Person' (title case as returned).
+  final String label;
+  final double confidence;
+
+  /// Bounding box as fractions of frame width/height.
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+
+  double get centerX => (left + right) / 2;
+  double get heightFraction => (bottom - top).clamp(0, 1).toDouble();
+  double get areaFraction => ((right - left) * (bottom - top)).clamp(0, 1).toDouble();
+
+  /// Where the object sits relative to the person carrying the phone.
+  String get directionAr {
+    if (centerX < 0.38) return 'على شمالك';
+    if (centerX > 0.62) return 'على يمينك';
+    return 'قدامك';
+  }
+
+  String get directionEn {
+    if (centerX < 0.38) return 'on your left';
+    if (centerX > 0.62) return 'on your right';
+    return 'ahead of you';
+  }
+
+  /// Distance estimate from box height: a close object's box fills much of
+  /// the frame height, a far one's is a sliver. Heuristic, honestly labelled
+  /// as approximate ("على بعد خطوتين" is guidance, not measurement).
+  ProximityLevel get proximity {
+    final h = heightFraction;
+    if (h >= 0.45) return ProximityLevel.close;
+    if (h >= 0.2) return ProximityLevel.near;
+    return ProximityLevel.none;
+  }
+
+  String get proximityAr => switch (proximity) {
+        ProximityLevel.close => 'قريب أوي',
+        ProximityLevel.near => 'على بعد خطوتين',
+        ProximityLevel.none => 'بعيد شوية',
+      };
+
+  /// Egyptian label for speech. ML Kit answers in English categories; an
+  /// Egyptian voice reading "Car" is useless, so the common categories map
+  /// to the words a user would actually say.
+  String get labelAr => _egyptianObjectLabels[label.toLowerCase()] ?? label;
+
+  static const Map<String, String> _egyptianObjectLabels = {
+    'person': 'شخص',
+    'car': 'عربية',
+    'bicycle': 'عجلة',
+    'motorcycle': 'موتوسيكل',
+    'bus': 'أتوبيس',
+    'truck': 'عربية نقل',
+    'train': 'قطر',
+    'boat': 'مركب',
+    'dog': 'كلب',
+    'cat': 'قة',
+    'bird': 'عصفور',
+    'chair': 'كرسي',
+    'bottle': 'ازازة',
+    'cup': 'كوباية',
+    'book': 'كتاب',
+    'cell phone': 'موبايل',
+    'laptop': 'لابتوب',
+    'backpack': 'شنطة ضهر',
+    'umbrella': 'شمسية',
+    'handbag': 'شنطة يد',
+    'tie': 'كرافاتة',
+    'suitcase': 'شنطة سفر',
+    'skis': 'لوح تزلج',
+    'snowboard': 'لوح تزلج',
+    'surfboard': 'لوح ركمجة',
+    'kite': 'طيارة ورق',
+    'bench': 'مقعد',
+    'traffic light': 'إشارة مرور',
+    'fire hydrant': 'طفاية حريق',
+    'stop sign': 'علامة قف',
+    'parking meter': 'عداد ركن',
+  };
+
+  factory DetectedObject.fromMap(Map<dynamic, dynamic> map) {
+    double numOf(Object? v) => v is num ? v.toDouble() : 0;
+    return DetectedObject(
+      label: (map['label'] ?? '').toString(),
+      confidence: numOf(map['confidence']),
+      left: numOf(map['left']),
+      top: numOf(map['top']),
+      right: numOf(map['right']),
+      bottom: numOf(map['bottom']),
+    );
+  }
+
+  @override
+  String toString() =>
+      'DetectedObject($label ${confidence.toStringAsFixed(2)} '
+      '@$centerX h=$heightFraction ${proximity.name})';
 }
 
 /// Turns a camera frame into a short spoken description.
@@ -144,6 +259,20 @@ class VisionService {
   ImageLabeler? _labeler;
   bool _labelerUnavailable = false;
   int _analysedFrames = 0;
+
+  /// Native on-device object detection (ObjectDetectionPlugin).
+  static const MethodChannel _objectChannel =
+      MethodChannel('com.scribe_me.object_detection');
+
+  /// Minimum confidence for an on-device detection to be spoken. User-facing
+  /// in Settings ("حساسية الكشف"): lower hears more (and more false alarms),
+  /// higher stays quiet unless sure.
+  double objectConfidence = 0.45;
+
+  void setObjectConfidence(double value) {
+    objectConfidence = value.clamp(0.3, 0.9).toDouble();
+    AppLogger.instance.log('vision', 'detector confidence → $objectConfidence');
+  }
 
   static const String remoteBaseUrl = String.fromEnvironment('VISION_BASE_URL');
   static const String remoteApiKey = String.fromEnvironment('VISION_API_KEY');
@@ -966,7 +1095,98 @@ class VisionService {
       );
     }
     final frame = await _prepareFrame(jpeg);
+    // Tier 1: on-device object detection with boxes — direction and rough
+    // distance included, answered in well under a second.
+    final objects = await _detectObjectsInFrame(frame);
+    final objectText = composeObjectSentence(objects, arabic: arabic);
+    if (objectText != null) {
+      var closest = ProximityLevel.none;
+      for (final object in objects) {
+        if (object.proximity == ProximityLevel.close) {
+          closest = ProximityLevel.close;
+          break;
+        }
+        if (object.proximity == ProximityLevel.near) {
+          closest = ProximityLevel.near;
+        }
+      }
+      return VisionDescription(
+        text: objectText,
+        source: VisionSource.onDevice,
+        labels: objects.map((o) => o.label).toList(),
+        proximity: closest,
+      );
+    }
+    // Tier 2: the label-only detector, exactly as before.
     return _describeOnDevice(frame, arabic: arabic);
+  }
+
+  /// Runs the native on-device detector over [jpeg] and returns boxes at or
+  /// above [objectConfidence], most confident first. Empty on any failure
+  /// (no plugin on this host, detector unavailable): callers fall through to
+  /// the label path rather than knowing the difference.
+  Future<List<DetectedObject>> detectObjects(Uint8List jpeg) async {
+    if (jpeg.isEmpty) return const [];
+    final frame = await _prepareFrame(jpeg);
+    return _detectObjectsInFrame(frame);
+  }
+
+  Future<List<DetectedObject>> _detectObjectsInFrame(Uint8List frame) async {
+    File? temp;
+    try {
+      final dir = await getTemporaryDirectory();
+      temp = File('${dir.path}/detect_${DateTime.now().millisecondsSinceEpoch}.jpg');
+      await temp.writeAsBytes(frame, flush: true);
+      final raw = await _objectChannel.invokeMethod<List<dynamic>>(
+        'detect',
+        {'path': temp.path},
+      );
+      if (raw == null) return const [];
+      final detected = raw
+          .whereType<Map<dynamic, dynamic>>()
+          .map(DetectedObject.fromMap)
+          .where((o) => o.label.isNotEmpty && o.confidence >= objectConfidence)
+          .toList()
+        ..sort((a, b) => b.confidence.compareTo(a.confidence));
+      AppLogger.instance.log(
+        'vision',
+        'on-device objects=${detected.map((o) => '${o.label}(${o.confidence.toStringAsFixed(2)})').join(', ')}',
+      );
+      return detected;
+    } on Object catch (e) {
+      AppLogger.instance.log('vision', 'object detection unavailable: $e');
+      return const [];
+    } finally {
+      try {
+        if (temp != null && temp.existsSync()) temp.deleteSync();
+      } on Object catch (_) {}
+    }
+  }
+
+  /// Spoken Egyptian sentence from detected boxes, nearest/most confident
+  /// first, capped at three objects so the interim line stays one breath.
+  /// Pure (unit-tested without a detector): takes already-filtered objects.
+  static String? composeObjectSentence(
+    List<DetectedObject> objects, {
+    required bool arabic,
+  }) {
+    if (objects.isEmpty) return null;
+    final seen = <String>{};
+    final phrases = <String>[];
+    for (final object in objects) {
+      if (!seen.add(object.label.toLowerCase())) continue;
+      phrases.add(
+        arabic
+            ? '${object.labelAr} ${object.directionAr} ${object.proximityAr}'
+            : '${object.label} ${object.directionEn}, '
+                '${object.proximity == ProximityLevel.close ? 'very close' : object.proximity == ProximityLevel.near ? 'a few steps away' : 'far away'}',
+      );
+      if (phrases.length >= 3) break;
+    }
+    if (phrases.isEmpty) return null;
+    return arabic
+        ? 'فيه ${phrases.join('، وفيه ')}.'
+        : 'I can see ${phrases.join(', and ')}.';
   }
 
   Future<VisionDescription> _describeOnDevice(

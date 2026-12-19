@@ -4,6 +4,7 @@ import '../services/app_logger.dart';
 import '../services/voice_ui_service.dart';
 import 'global_voice_controller.dart';
 import 'voice_action.dart';
+import 'voice_task.dart';
 
 /// Performs a [VoiceAction] against the real app and confirms it out loud.
 ///
@@ -67,6 +68,11 @@ class AiVoiceActionExecutor {
 
   /// Spoken lines describing the current (other-app) screen.
   Future<List<String>> Function()? onReadScreen;
+
+  /// Runs a multi-step task through the confirmation-gated task runner.
+  /// When unwired, the executor falls back to running steps one by one and
+  /// stops before any send/call tap (never sends unconfirmed).
+  Future<TaskRunResult> Function(VoiceTask task)? onRunTask;
 
   int _executed = 0;
   VoiceAction? _lastAction;
@@ -268,6 +274,26 @@ class AiVoiceActionExecutor {
           );
         } else {
           await _voice.announce('اللي على الشاشة: ${lines.join('، ')}');
+        }
+        return true;
+
+      case VoiceActionType.doTask:
+        final task = VoiceTask(steps: action.subActions);
+        final runner = onRunTask;
+        if (runner != null) {
+          await runner(task);
+          return true;
+        }
+        // Fallback without the gated runner: still never send unconfirmed.
+        for (final step in action.subActions) {
+          if (step.type == VoiceActionType.clickElement &&
+              TaskVoiceParser.isSendOrCallTarget(step.target ?? '')) {
+            await _voice.announce(
+              'وقفت قبل الإرسال. قول دوس إرسال وقت ما تحب.',
+            );
+            break;
+          }
+          await execute(step);
         }
         return true;
 

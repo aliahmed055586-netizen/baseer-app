@@ -431,5 +431,7 @@
   "device_lock_secure": "A secure lock is set. Voice open reaches the fingerprint prompt, then description starts automatically.",
   "device_lock_none": "No secure lock — \"Ya Baseer\" opens everything hands-free.",
   "device_battery_tile": "Battery exemption",
-  "device_battery_desc": "Stop the phone killing Baseer in the background so the wake word stays alive."
+  "device_battery_desc": "Stop the phone killing Baseer in the background so the wake word stays alive.",
+  "detector_sensitivity": "On-device detection sensitivity",
+  "detector_sensitivity_desc": "Lower hears more (including false alarms); higher stays quiet unless sure."
 }

@@ -82,4 +82,8 @@ flutter {
 dependencies {
     // Used by the host activity: ContextCompat / ActivityCompat / NotificationCompat.
     implementation("androidx.core:core-ktx:1.13.1")
+    // On-device object detection for the fast live-description tier
+    // (ObjectDetectionPlugin): bundled model, works offline, gives bounding
+    // boxes so direction/distance can be derived on the Dart side.
+    implementation("com.google.mlkit:object-detection:17.0.1")
 }

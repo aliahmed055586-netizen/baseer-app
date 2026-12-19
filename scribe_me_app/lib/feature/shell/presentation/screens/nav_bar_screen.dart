@@ -24,6 +24,7 @@ import '../../../../core/voice/live_assist_bridge.dart';
 import '../../../../core/voice/screen_announcements.dart';
 import '../../../../core/voice/voice_action.dart';
 import '../../../../core/voice/voice_command.dart';
+import '../../../../core/voice/voice_task.dart';
 import '../../../dev_console/presentation/screens/dev_console_screen.dart';
 import '../../../home/presentation/cubit/scan_cubit.dart';
 import '../../../home/presentation/screens/file_history_screen.dart';
@@ -52,6 +53,23 @@ class _NavBarScreenState extends State<NavBarScreen> {
   StreamSubscription<String>? _wakeSub;
   final _bridge = getIt<PlatformBridge>();
   final _deviceControl = getIt<DeviceControlService>();
+
+  /// Multi-step phone tasks with the spoken send-confirmation gate. Built
+  /// lazily because it captures the global voice controller (for confirm).
+  late final VoiceTaskRunner _taskRunner = _buildTaskRunner();
+
+  VoiceTaskRunner _buildTaskRunner() {
+    return VoiceTaskRunner(
+      voice: getIt<VoiceUiService>(),
+      onOpenApp: (app) async => await _deviceControl.launchApp(app) != null,
+      onClickElement: _deviceControl.clickByText,
+      onTypeText: _deviceControl.typeIntoFocused,
+      onDeviceGlobal: _deviceControl.globalAction,
+      onDeviceSetting: _deviceControl.setSetting,
+      confirm: (question) =>
+          getIt<GlobalVoiceController>().confirmAction(question),
+    );
+  }
 
   /// Mirrors the global controller so the indicator stays honest.
   bool _listening = false;
@@ -96,6 +114,9 @@ class _NavBarScreenState extends State<NavBarScreen> {
       await handler(transcript);
     };
     controller.onLiveStop = () async => liveBridge.onStopSpoken?.call();
+    controller.onDeviceTask = (task) async {
+      await _taskRunner.run(task);
+    };
     await controller.start();
     if (mounted) setState(() => _listening = controller.listening);
     await _initWakeEvents();
@@ -257,7 +278,8 @@ class _NavBarScreenState extends State<NavBarScreen> {
           if (lines.length >= 12) break;
         }
         return lines;
-      };
+      }
+      ..onRunTask = (task) => _taskRunner.run(task);
     return executor;
   }
 

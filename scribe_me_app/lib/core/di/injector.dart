@@ -94,6 +94,7 @@ class Injector {
         orElse: () => VisionProviderPreference.auto,
       ),
     );
+    getIt<VisionService>().setObjectConfidence(prefs.detectorConfidence);
 
     // ---- vibration alerts switch, honoured before the first hazard
     getIt<VibrationService>().alertsEnabled = prefs.vibrationAlerts;
