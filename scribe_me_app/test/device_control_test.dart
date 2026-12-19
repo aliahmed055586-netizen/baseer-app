@@ -278,11 +278,11 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
     tearDown(() async {
-      await messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockMethodCallHandler(channel, null);
     });
 
     test('parses screen nodes from the native side', () async {
-      await messenger.setMockMethodCallHandler(channel, (call) async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'getScreenNodes') {
           return [
             {
@@ -320,7 +320,7 @@ void main() {
     });
 
     test('launchApp returns the package, null when nothing matched', () async {
-      await messenger.setMockMethodCallHandler(channel, (call) async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'launchApp') {
           final name = call.arguments['name'] as String;
           return name == 'واتساب'
@@ -336,7 +336,7 @@ void main() {
     });
 
     test('parses recent notifications newest-first', () async {
-      await messenger.setMockMethodCallHandler(channel, (call) async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'getRecentNotifications') {
           return [
             {'title': 'أحمد', 'text': 'وصلت البيت', 'packageName': 'com.whatsapp', 'postTime': 2},

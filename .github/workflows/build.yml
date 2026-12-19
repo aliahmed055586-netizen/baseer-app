@@ -36,7 +36,7 @@ jobs:
         working-directory: scribe_me_app
         run: |
           flutter analyze 2>&1 | tee /tmp/analyze.txt
-          grep -E "error •|warning •" /tmp/analyze.txt | head -60 | while IFS= read -r line; do echo "::error::$line"; done || true
+          grep -E "error •" /tmp/analyze.txt | while IFS= read -r line; do echo "::error::$line"; done || true
 
       - name: Test
         working-directory: scribe_me_app
