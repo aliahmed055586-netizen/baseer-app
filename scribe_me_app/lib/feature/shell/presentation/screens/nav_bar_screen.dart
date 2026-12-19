@@ -262,7 +262,9 @@ class _NavBarScreenState extends State<NavBarScreen> {
       ..onClickElement = _deviceControl.clickByText
       ..onTypeText = _deviceControl.typeIntoFocused
       ..onDeviceGlobal = _deviceControl.globalAction
-      ..onDeviceSetting = (s, e) async => _deviceControl.setSetting(s, e)
+      ..onDeviceSetting = (s, e) async {
+        return _deviceControl.setSetting(s, e);
+      }
       ..onReadNotifications = () async {
         final items = await _deviceControl.getRecentNotifications();
         return items.take(5).map((n) => n.spokenLine).toList();
