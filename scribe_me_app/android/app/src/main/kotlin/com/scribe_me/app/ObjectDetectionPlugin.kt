@@ -6,7 +6,7 @@ import android.net.Uri
 import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.ObjectDetectorOptions
+import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -84,7 +84,7 @@ class ObjectDetectionPlugin(
                                 ?: return@mapNotNull null
                             val box = obj.boundingBox
                             mapOf(
-                                "label" to category.label,
+                                "label" to category.text,
                                 "confidence" to category.confidence.toDouble(),
                                 "left" to (box.left / width).toDouble(),
                                 "top" to (box.top / height).toDouble(),

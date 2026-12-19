@@ -46,8 +46,8 @@ class NotificationCollectorService : NotificationListenerService() {
             mapOf(
                 "title" to title,
                 "text" to text,
-                "packageName" to sbn.packageName ?: "",
-                "postTime" to sbn.postTime,
+                "packageName" to (sbn?.packageName ?: ""),
+                "postTime" to (sbn?.postTime ?: 0L),
             ),
         )
     }

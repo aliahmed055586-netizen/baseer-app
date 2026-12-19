@@ -134,6 +134,13 @@ class DetectedObject {
   String get labelAr => _egyptianObjectLabels[label.toLowerCase()] ?? label;
 
   static const Map<String, String> _egyptianObjectLabels = {
+    // The bundled ML Kit detector reports these five coarse categories.
+    'fashion product': 'منتج موضة ولبس',
+    'food': 'أكل أو حاجة تتاكل',
+    'home good': 'حاجة من أدوات البيت',
+    'place': 'مكان',
+    'plant': 'نبات',
+    // Specific labels (custom models / future detectors).
     'person': 'شخص',
     'car': 'عربية',
     'bicycle': 'عجلة',
