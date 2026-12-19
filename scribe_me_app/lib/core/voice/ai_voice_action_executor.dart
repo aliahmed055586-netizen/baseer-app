@@ -43,6 +43,31 @@ class AiVoiceActionExecutor {
   /// Answer a general or document question.
   Future<void> Function(String question)? onAnswerQuestion;
 
+  // ---- Phone control (wired to DeviceControlService by the shell) ----
+
+  /// Open another app by spoken name/package. Returns the launched package
+  /// label, or null when nothing matched / the service is off.
+  Future<String?> Function(String appName)? onOpenApp;
+
+  /// Tap the on-screen element matching the spoken target.
+  Future<bool> Function(String target)? onClickElement;
+
+  /// Type the user's dictated text into the focused field.
+  Future<bool> Function(String text)? onTypeText;
+
+  /// back | home | recents | notifications | lockScreen.
+  Future<bool> Function(String action)? onDeviceGlobal;
+
+  /// wifi | bluetooth | torch | volumeUp | volumeDown | airplane.
+  /// Returns 'done' | 'opened_settings' | 'unsupported' | 'failed'.
+  Future<String> Function(String setting, bool enabled)? onDeviceSetting;
+
+  /// Spoken lines for the latest notifications ([] when none / no access).
+  Future<List<String>> Function()? onReadNotifications;
+
+  /// Spoken lines describing the current (other-app) screen.
+  Future<List<String>> Function()? onReadScreen;
+
   int _executed = 0;
   VoiceAction? _lastAction;
 
@@ -71,8 +96,32 @@ class AiVoiceActionExecutor {
     'auto': 'تلقائي',
     'gemini': 'Gemini',
     'nvidia': 'NVIDIA NIM',
+    'groq': 'Groq',
     'onDevice': 'على الجهاز',
   };
+
+  static const Map<String, String> settingNamesAr = {
+    'wifi': 'الواي فاي',
+    'bluetooth': 'البلوتوث',
+    'torch': 'الكشاف',
+    'airplane': 'وضع الطيران',
+  };
+
+  /// What to say after a phone action ran. Kept next to the executor so the
+  /// wording (and its tests) live in one place.
+  static const Map<String, String> globalNamesAr = {
+    'back': 'رجعت خطوة لورا',
+    'home': 'روحت الشاشة الرئيسية بتاعة التليفون',
+    'recents': 'فتحت التطبيقات الأخيرة',
+    'notifications': 'فتحت الإشعارات',
+    'lockScreen': 'قفلت التليفون',
+  };
+
+  /// The honest answer when phone control cannot run: name the exact switch
+  /// the user has to flip, because a blind user cannot hunt through Settings.
+  static const String deviceControlUnavailableAr =
+      'معرفتش أنفّذ ده، لأن خدمة التحكم في التليفون مش مفعّلة. '
+      'افتح إعدادات بصير وفعل خدمة التحكم في التليفون الأول.';
 
   /// Runs [action]. Returns false when the action was a no-op (nothing is done
   /// and nothing is said, so the caller can decide what to answer instead).
@@ -134,6 +183,92 @@ class AiVoiceActionExecutor {
 
       case VoiceActionType.answerQuestion:
         await onAnswerQuestion?.call(action.question ?? '');
+        return true;
+
+      case VoiceActionType.openApp:
+        final app = action.appName!;
+        final opened = await onOpenApp?.call(app);
+        if (opened != null) {
+          await _voice.announce('تمام، فتحتلك $app');
+        } else {
+          await _voice.announce(
+            'معرفتش افتح $app. اتأكد إن اسم التطبيق صح، وإن خدمة التحكم في التليفون مفعّلة من إعدادات بصير.',
+          );
+        }
+        return true;
+
+      case VoiceActionType.clickElement:
+        final target = action.target!;
+        final clicked = await onClickElement?.call(target);
+        await _voice.announce(
+          clicked == true
+              ? 'دست على $target'
+              : 'ملقيتش $target على الشاشة دلوقتي. قول "إيه اللي على الشاشة" وأنا أقولك المتاح.',
+        );
+        return true;
+
+      case VoiceActionType.typeText:
+        final text = action.textToType!;
+        final typed = await onTypeText?.call(text);
+        await _voice.announce(
+          typed == true
+              ? 'كتبت: $text'
+              : 'معرفتش اكتب، لأن مفيش خانة كتابة مركّزة دلوقتي، أو خدمة التحكم مش مفعّلة.',
+        );
+        return true;
+
+      case VoiceActionType.deviceGlobal:
+        final name = action.control!;
+        final done = await onDeviceGlobal?.call(name);
+        await _voice.announce(
+          done == true
+              ? 'تمام، ${globalNamesAr[name] ?? name}'
+              : deviceControlUnavailableAr,
+        );
+        return true;
+
+      case VoiceActionType.deviceSetting:
+        final setting = action.settingName!;
+        final enabled = action.enabled ?? true;
+        final status = await onDeviceSetting?.call(setting, enabled);
+        final label = settingNamesAr[setting] ?? setting;
+        if (setting == 'volumeUp' || setting == 'volumeDown') {
+          await _voice.announce(
+            setting == 'volumeUp' ? 'عليت الصوت' : 'وطيت الصوت',
+          );
+        } else if (status == 'done') {
+          await _voice.announce(
+            enabled ? 'تمام، شغّلت $label' : 'تمام، طفيت $label',
+          );
+        } else if (status == 'opened_settings') {
+          await _voice.announce(
+            'فتحتلك إعدادات $label. شغّلها من هناك، الأندرويد بيمنع التطبيقات تبدلها لوحدها.',
+          );
+        } else {
+          await _voice.announce('معرفتش أبدّل $label دلوقتي.');
+        }
+        return true;
+
+      case VoiceActionType.readNotifications:
+        final lines = await onReadNotifications?.call() ?? const [];
+        if (lines.isEmpty) {
+          await _voice.announce(
+            'مفيش إشعارات جديدة، أو إذن قراءة الإشعارات مش مفعّل من إعدادات بصير.',
+          );
+        } else {
+          await _voice.announce('إشعاراتك: ${lines.join('. ')}');
+        }
+        return true;
+
+      case VoiceActionType.readScreen:
+        final lines = await onReadScreen?.call() ?? const [];
+        if (lines.isEmpty) {
+          await _voice.announce(
+            'الشاشة فاضية دلوقتي، أو خدمة التحكم في التليفون مش مفعّلة.',
+          );
+        } else {
+          await _voice.announce('اللي على الشاشة: ${lines.join('، ')}');
+        }
         return true;
 
       case VoiceActionType.none:

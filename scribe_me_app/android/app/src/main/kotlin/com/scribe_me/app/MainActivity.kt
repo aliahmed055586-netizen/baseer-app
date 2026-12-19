@@ -1,6 +1,7 @@
 package com.scribe_me.app
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -9,6 +10,7 @@ import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -67,12 +69,50 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleSendIntent(intent)
+        handleWakeIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleSendIntent(intent)
+        handleWakeIntent(intent)
+    }
+
+    /**
+     * Voice-open entry point: the wake-word service (and the bubble) launch
+     * this activity with `baseer_open_live=true` to bring Baseer forward with
+     * the screen off. We turn the screen on, show above the lock screen, and
+     * dismiss the keyguard — which Android only honours when the device has
+     * no secure credential (no PIN/password/pattern/biometric). With a secure
+     * lock the dismiss is refused by the system and the user unlocks normally;
+     * the pending `voice_unlock` event then still routes Dart to Live Assist.
+     * Apps cannot bypass a secure credential, by design — this never tries.
+     */
+    private fun handleWakeIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("baseer_open_live", false) != true) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            }
+            val keyguard = getSystemService(KeyguardManager::class.java)
+            keyguard?.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {},
+            )
+            val power = getSystemService(POWER_SERVICE) as? PowerManager
+            power?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "Baseer:WakeOpen",
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(15_000)
+            }
+        } catch (_: Throwable) {
+            // Never let a wake failure take the activity down with it.
+        }
+        DeviceControlPlugin.emitWake("voice_unlock")
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -232,6 +272,9 @@ class MainActivity : FlutterFragmentActivity() {
 
         // Meta glasses: methods + session/frames/audio_ready event channels.
         MetaGlassesPlugin.getInstance(this, this).setupChannels(flutterEngine)
+
+        // Phone control: accessibility automation, wake word, bubble, notifications.
+        DeviceControlPlugin.getInstance(this, this).setupChannels(flutterEngine)
     }
 
     // ------------------------------------------------------------------ audio fx

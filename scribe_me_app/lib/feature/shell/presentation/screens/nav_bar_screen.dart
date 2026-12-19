@@ -9,6 +9,7 @@ import '../../../../core/di/injector.dart';
 import '../../../../core/cubit/dev_mode_cubit.dart';
 import '../../../../core/services/analytics_service.dart';
 import '../../../../core/services/app_logger.dart';
+import '../../../../core/services/device_control_service.dart';
 import '../../../../core/services/platform_bridge.dart';
 import '../../../../core/storage/prefs_service.dart';
 import '../../../../core/services/vibration_service.dart';
@@ -48,7 +49,9 @@ class NavBarScreen extends StatefulWidget {
 class _NavBarScreenState extends State<NavBarScreen> {
   int _index = 0;
   StreamSubscription<String>? _shareSub;
+  StreamSubscription<String>? _wakeSub;
   final _bridge = getIt<PlatformBridge>();
+  final _deviceControl = getIt<DeviceControlService>();
 
   /// Mirrors the global controller so the indicator stays honest.
   bool _listening = false;
@@ -95,6 +98,47 @@ class _NavBarScreenState extends State<NavBarScreen> {
     controller.onLiveStop = () async => liveBridge.onStopSpoken?.call();
     await controller.start();
     if (mounted) setState(() => _listening = controller.listening);
+    await _initWakeEvents();
+  }
+
+  /// Wires the native voice-open events: "يا بصير" heard with the screen off
+  /// (or the floating bubble tapped) must land in a *running* live
+  /// description without the user touching anything. Also consumes a wake
+  /// event that fired before Dart subscribed (cold start over the lock
+  /// screen), and restarts the wake-word service when the user left it on.
+  Future<void> _initWakeEvents() async {
+    _wakeSub = _deviceControl.wakeEvents.listen(
+      (event) {
+        if (mounted) unawaited(_handleWakeEvent(event));
+      },
+      onError: (Object error) =>
+          AppLogger.instance.log('wake', 'event stream error: $error'),
+    );
+    final pending = await _deviceControl.getPendingWakeEvent();
+    if (pending != null && mounted) {
+      await _handleWakeEvent(pending);
+    }
+    if (getIt<PrefsService>().wakeWordEnabled) {
+      final started = await _deviceControl.startWakeWord();
+      AppLogger.instance.log('wake', 'wake word service restarted at launch: $started');
+    }
+  }
+
+  /// Brings Live Assist forward and starts its session (the cubit speaks its
+  /// own greeting, so there is deliberately no extra announcement here when
+  /// the session actually starts).
+  Future<void> _handleWakeEvent(String event) async {
+    AppLogger.instance.log('wake', 'event: $event');
+    await _navigateToScreen('live');
+    final startSession = getIt<LiveAssistBridge>().startSession;
+    if (startSession != null) {
+      await startSession();
+      return;
+    }
+    await getIt<VoiceUiService>().announce(
+      'أهلاً بيك في بصير. افتح المساعد المباشر وقولي ابدأ الوصف، وأنا معاك.',
+      force: true,
+    );
   }
 
   /// The live state sent with every AI request, so the model can resolve "ده" and
@@ -185,6 +229,34 @@ class _NavBarScreenState extends State<NavBarScreen> {
       ..onAnswerQuestion = (question) async {
         if (!mounted) return;
         await context.read<ScanCubit>().answerAboutDocument(question);
+      }
+      // Phone control: every handler answers honestly (package opened / tapped /
+      // typed / status word) and the executor turns that into spoken Egyptian
+      // confirmation — including naming the exact switch to flip when the
+      // accessibility service is off.
+      ..onOpenApp = (app) async {
+        final opened = await _deviceControl.launchApp(app);
+        return opened == null ? null : app;
+      }
+      ..onClickElement = _deviceControl.clickByText
+      ..onTypeText = _deviceControl.typeIntoFocused
+      ..onDeviceGlobal = _deviceControl.globalAction
+      ..onDeviceSetting = (setting, enabled) =>
+          _deviceControl.setSetting(setting, enabled)
+      ..onReadNotifications = () async {
+        final items = await _deviceControl.getRecentNotifications();
+        return items.take(5).map((n) => n.spokenLine).toList();
+      }
+      ..onReadScreen = () async {
+        final nodes = await _deviceControl.getScreenNodes(limit: 40);
+        final seen = <String>{};
+        final lines = <String>[];
+        for (final node in nodes) {
+          if (!seen.add(node.label)) continue;
+          lines.add(node.isButtonLike ? '${node.label} (زر)' : node.label);
+          if (lines.length >= 12) break;
+        }
+        return lines;
       };
     return executor;
   }
@@ -276,6 +348,7 @@ class _NavBarScreenState extends State<NavBarScreen> {
   @override
   void dispose() {
     _shareSub?.cancel();
+    _wakeSub?.cancel();
     super.dispose();
   }
 

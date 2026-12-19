@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -976,6 +977,12 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
   /// every frame would drown out the next real one.
   static const Duration _walkingRepeat = Duration(seconds: 6);
 
+  /// How long the cloud description may take before the instant on-device
+  /// line is spoken instead of silence. 900 ms is past the point where a
+  /// blind user starts wondering whether the assistant froze, and well
+  /// before the cloud models (3–14 s) usually answer.
+  static const Duration _fastInterimDelay = Duration(milliseconds: 900);
+
   Duration get _visionInterval =>
       state.walkingMode ? _walkingInterval : _normalInterval;
 
@@ -1017,6 +1024,44 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
     return announce;
   }
 
+  /// Speaks the instant on-device line for [jpeg] while the cloud description
+  /// is still in flight (see [_fastInterimDelay]). Silent whenever the fast
+  /// line has nothing to say: a label-less frame stays quiet rather than
+  /// inventing content, and the cloud answer that follows is deduplicated
+  /// against [_lastSpokenLine] like any other beat.
+  Future<void> _speakFastInterim(
+    Uint8List jpeg, {
+    required bool arabic,
+    required int generation,
+  }) async {
+    if (_stale(generation) || state.stage != LiveStage.live || state.narrationPaused) {
+      return;
+    }
+    final VisionDescription fast;
+    try {
+      fast = await _vision.describeOnDeviceFast(jpeg, arabic: arabic);
+    } on Object catch (e) {
+      AppLogger.instance.log('vision', 'fast interim unavailable: $e');
+      return;
+    }
+    if (!fast.hasText || _stale(generation) || state.stage != LiveStage.live) return;
+    final text = fast.text!;
+    if (text == _lastSpokenLine) return;
+    _lastSpokenLine = text;
+    emit(state.copyWith(
+      beats: [
+        ...state.beats,
+        NarrationBeat(
+          text: text,
+          elapsedSeconds: state.elapsed,
+          source: 'fast',
+        ),
+      ],
+      clearNotice: true,
+    ));
+    _say(text);
+  }
+
   /// One vision tick: grab a frame, describe it, speak it.
   Future<void> _analyseFrame() async {
     if (state.stage != LiveStage.live) return;
@@ -1035,11 +1080,36 @@ class LiveAssistCubit extends Cubit<LiveAssistState> {
       final jpeg = await _frames.grab();
       if (jpeg == null || _stale(generation)) return;
       final arabic = _voiceLocale.startsWith('ar');
-      final description = await _vision.describe(
+      final descriptionFuture = _vision.describe(
         jpeg,
         arabic: arabic,
         walking: state.walkingMode,
       );
+      // Two-tier narration: if the cloud is still thinking after
+      // [_fastInterimDelay], first speak the instant on-device label line so
+      // the user is never left in silence, then speak the rich description
+      // when it lands (the repeat guard below suppresses it if it turns out
+      // to be the same sentence). Skipped in Walking Mode, where a label
+      // line could contradict the hazard-only cadence, and skipped when the
+      // user already chose on-device descriptions (that path *is* the fast
+      // line).
+      VisionDescription description;
+      final useInterim = !state.walkingMode &&
+          _vision.preference != VisionProviderPreference.onDevice;
+      if (useInterim) {
+        final raced = await Future.any<Object?>([
+          descriptionFuture.then<Object?>((value) => value),
+          Future<Object?>.delayed(_fastInterimDelay),
+        ]);
+        if (raced is VisionDescription) {
+          description = raced;
+        } else {
+          await _speakFastInterim(jpeg, arabic: arabic, generation: generation);
+          description = await descriptionFuture;
+        }
+      } else {
+        description = await descriptionFuture;
+      }
       if (_stale(generation) || state.stage != LiveStage.live) return;
       if (description.hasText) {
         _visionMisses = 0;

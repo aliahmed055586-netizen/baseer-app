@@ -102,6 +102,12 @@ enum VisionProviderPreference {
 
   /// Never sends a frame off the device (on-device labelling only).
   onDevice,
+
+  /// Groq only (Llama 4 Scout vision): the fast live-description engine.
+  /// Measured sub-second time-to-first-token on Groq's hardware, which is
+  /// what a walking blind user actually needs; a failure is surfaced instead
+  /// of being papered over with on-device labels.
+  groq,
 }
 
 class VisionService {
@@ -112,6 +118,8 @@ class VisionService {
     String? model,
     String? geminiKey,
     String? geminiModelName,
+    String? groqKey,
+    String? groqModelName,
   })  : _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
@@ -121,7 +129,9 @@ class VisionService {
         _baseUrl = baseUrl ?? remoteBaseUrl,
         _model = model ?? remoteModel,
         _geminiKey = geminiKey ?? geminiApiKey,
-        _geminiModel = geminiModelName ?? geminiModel;
+        _geminiModel = geminiModelName ?? geminiModel,
+        _groqKey = groqKey ?? groqApiKey,
+        _groqModel = groqModelName ?? groqModel;
 
   final Dio _dio;
   final String _apiKey;
@@ -129,6 +139,8 @@ class VisionService {
   final String _model;
   final String _geminiKey;
   final String _geminiModel;
+  final String _groqKey;
+  final String _groqModel;
   ImageLabeler? _labeler;
   bool _labelerUnavailable = false;
   int _analysedFrames = 0;
@@ -157,6 +169,24 @@ class VisionService {
     'GEMINI_MODEL',
     defaultValue: 'gemini-flash-lite-latest',
   );
+
+  /// Groq key, injected at build time: `--dart-define=GROQ_API_KEY=…`
+  /// (never committed to source). Groq serves Llama 4 Scout vision on its
+  /// own LPU hardware — time-to-first-token is measured in the low hundreds
+  /// of milliseconds, against 3–14 s for the reasoning NVIDIA model — which
+  /// is the difference between describing a hazard before the next step and
+  /// describing it after.
+  static const String groqApiKey = String.fromEnvironment('GROQ_API_KEY');
+
+  static const String groqModel = String.fromEnvironment(
+    'GROQ_MODEL',
+    defaultValue: 'meta-llama/llama-4-scout-17b-16e-instruct',
+  );
+
+  static const String groqBaseUrl = 'https://api.groq.com/openai/v1';
+
+  /// True when a Groq key was configured (build-time or injected).
+  bool get groqConfigured => _groqKey.isNotEmpty;
 
   /// The scene prompt. Egyptian colloquial is not a nicety here: the answer is read
   /// aloud, and MSA read by an Egyptian voice sounds like a different person than
@@ -288,7 +318,30 @@ class VisionService {
     _analysedFrames++;
 
     final nvidiaOnly = _preference == VisionProviderPreference.nvidia;
+    final groqOnly = _preference == VisionProviderPreference.groq;
     final offlineOnly = _preference == VisionProviderPreference.onDevice;
+
+    if ((groqOnly || _preference == VisionProviderPreference.auto) && groqConfigured) {
+      try {
+        final text = await _describeWithGroq(
+          frame,
+          arabic: arabic,
+          promptOverride: prompt,
+          maxTokens: maxTokens,
+        );
+        if (text != null && text.trim().isNotEmpty) {
+          AppLogger.instance.log('vision', '$tag groq($_groqModel): ${text.trim()}');
+          return VisionDescription(text: text.trim(), source: VisionSource.remote);
+        }
+      } on DioException catch (e) {
+        _logDioFailure(tag, e);
+      } on Object catch (e) {
+        AppLogger.instance.log('vision', '$tag groq failed: $e');
+      }
+      if (groqOnly) {
+        return VisionDescription(source: VisionSource.unavailable, note: '${tag}_unavailable');
+      }
+    }
 
     if ((nvidiaOnly || _preference == VisionProviderPreference.auto) && remoteConfigured) {
       try {
@@ -301,7 +354,7 @@ class VisionService {
         AppLogger.instance.log('vision', '$tag remote failed: $e');
       }
     }
-    if (!nvidiaOnly && !offlineOnly && !remoteConfigured && geminiConfigured) {
+    if (!nvidiaOnly && !groqOnly && !offlineOnly && !remoteConfigured && geminiConfigured) {
       try {
         final text = await _describeWithGemini(
           frame,
@@ -367,7 +420,52 @@ class VisionService {
     // Provider preference applies to scene description too, not only to questions:
     // choosing "NVIDIA NIM" in Settings must not silently keep using Gemini.
     final nvidiaOnly = _preference == VisionProviderPreference.nvidia;
+    final groqOnly = _preference == VisionProviderPreference.groq;
     final offlineOnly = _preference == VisionProviderPreference.onDevice;
+
+    // Groq first in `auto`: it is the only engine fast enough for a live,
+    // walking description, and it is only consulted when a key exists — an
+    // unconfigured install behaves exactly as before.
+    if ((groqOnly || _preference == VisionProviderPreference.auto) && groqConfigured) {
+      try {
+        final text = await _describeWithGroq(
+          frame,
+          arabic: arabic,
+          walking: walking,
+        );
+        if (text != null && text.trim().isNotEmpty) {
+          final (proximity, spoken) = parseProximity(text);
+          AppLogger.instance.log(
+            'vision',
+            'groq($_groqModel)${walking ? ' [walking]' : ''} '
+                'proximity=${proximity.name}: $spoken',
+          );
+          if (spoken.isEmpty) {
+            return VisionDescription(
+              source: VisionSource.remote,
+              proximity: proximity,
+              note: 'tag_only',
+            );
+          }
+          return VisionDescription(
+            text: spoken,
+            source: VisionSource.remote,
+            proximity: proximity,
+          );
+        }
+      } on DioException catch (e) {
+        _logDioFailure('groq', e);
+      } on Object catch (e) {
+        AppLogger.instance.log('vision', 'groq failed: $e');
+      }
+      if (groqOnly) {
+        // Explicit choice failed: say so instead of silently downgrading.
+        return const VisionDescription(
+          source: VisionSource.unavailable,
+          note: 'groq_unavailable',
+        );
+      }
+    }
 
     if ((nvidiaOnly || _preference == VisionProviderPreference.auto) && remoteConfigured) {
       try {
@@ -399,7 +497,7 @@ class VisionService {
         AppLogger.instance.log('vision', 'remote vision failed: $e — using on-device');
       }
     }
-    if (!nvidiaOnly && !offlineOnly && !remoteConfigured && geminiConfigured) {
+    if (!nvidiaOnly && !groqOnly && !offlineOnly && !remoteConfigured && geminiConfigured) {
       try {
         final text = await _describeWithGemini(frame, arabic: arabic, walking: walking);
         if (text != null && text.trim().isNotEmpty) {
@@ -462,7 +560,32 @@ class VisionService {
     final prompt = '$documentPromptAr$clipped\n\nسؤال المستخدم: "$question"';
 
     final nvidiaOnly = _preference == VisionProviderPreference.nvidia;
+    final groqOnly = _preference == VisionProviderPreference.groq;
     final offlineOnly = _preference == VisionProviderPreference.onDevice;
+
+    if ((groqOnly || _preference == VisionProviderPreference.auto) && groqConfigured) {
+      try {
+        final text = await _describeWithGroq(
+          Uint8List(0),
+          arabic: true,
+          promptOverride: prompt,
+          textOnly: true,
+          maxTokens: 700,
+        );
+        if (text != null && text.trim().isNotEmpty) {
+          AppLogger.instance.log('vision', 'doc answer groq($_groqModel): ${text.trim()}');
+          return VisionDescription(text: text.trim(), source: VisionSource.remote);
+        }
+      } on Object catch (e) {
+        AppLogger.instance.log('vision', 'doc answer groq failed: $e');
+      }
+      if (groqOnly) {
+        return const VisionDescription(
+          source: VisionSource.unavailable,
+          note: 'doc_answer_unavailable',
+        );
+      }
+    }
 
     if ((nvidiaOnly || _preference == VisionProviderPreference.auto) && remoteConfigured) {
       try {
@@ -480,7 +603,7 @@ class VisionService {
         AppLogger.instance.log('vision', 'doc answer remote failed: $e');
       }
     }
-    if (!nvidiaOnly && !offlineOnly && !remoteConfigured && geminiConfigured) {
+    if (!nvidiaOnly && !groqOnly && !offlineOnly && !remoteConfigured && geminiConfigured) {
       try {
         final text = await _describeWithGemini(
           Uint8List(0),
@@ -523,10 +646,27 @@ class VisionService {
     if (_preference == VisionProviderPreference.onDevice) return null;
 
     final nvidiaOnly = _preference == VisionProviderPreference.nvidia;
-    // NVIDIA is the product's vision engine, so it goes first even in `auto`.
-    // Gemini is only a last resort when NVIDIA is not configured at all: a
-    // working NVIDIA path must never be bypassed by a Gemini key lying around.
-    if (remoteConfigured) {
+    final groqOnly = _preference == VisionProviderPreference.groq;
+    // Groq first when configured: the AI *action router* calls this on every
+    // utterance, and its round-trip sits between the user and any response —
+    // the fastest text engine belongs there. Without a Groq key nothing here
+    // changes: NVIDIA remains first, Gemini only when NVIDIA is absent.
+    if ((groqOnly || _preference == VisionProviderPreference.auto) && groqConfigured) {
+      try {
+        final text = await _describeWithGroq(
+          Uint8List(0),
+          arabic: true,
+          promptOverride: prompt,
+          textOnly: true,
+          maxTokens: maxTokens,
+        );
+        if (text != null && text.trim().isNotEmpty) return text.trim();
+      } on Object catch (e) {
+        AppLogger.instance.log('vision', 'text groq failed: $e');
+      }
+      if (groqOnly) return null;
+    }
+    if (remoteConfigured && !groqOnly) {
       try {
         final text = await _describeRemotely(
           Uint8List(0),
@@ -542,7 +682,7 @@ class VisionService {
         AppLogger.instance.log('vision', 'text nvidia failed: $e');
       }
     }
-    if (!nvidiaOnly && !remoteConfigured && geminiConfigured) {
+    if (!nvidiaOnly && !groqOnly && !remoteConfigured && geminiConfigured) {
       try {
         final text = await _describeWithGemini(
           Uint8List(0),
@@ -688,6 +828,58 @@ class VisionService {
     return text.isEmpty ? null : text;
   }
 
+  /// Groq (OpenAI-compatible) vision/text call with Llama 4 Scout.
+  ///
+  /// Unlike the NVIDIA reasoning model there is no thinking budget to feed:
+  /// Scout answers directly, so [maxTokens] is spent on the answer itself and
+  /// a tight scene cap keeps latency (and the user's wait) down. The payload
+  /// shape mirrors [_describeRemotely] so the two engines stay interchangeable.
+  Future<String?> _describeWithGroq(
+    Uint8List jpeg, {
+    required bool arabic,
+    bool walking = false,
+    String? promptOverride,
+    bool textOnly = false,
+    int maxTokens = 320,
+  }) async {
+    final prompt =
+        promptOverride ?? (walking ? geminiWalkingPromptAr : geminiPromptAr);
+    final dataUrl = 'data:image/jpeg;base64,${base64Encode(jpeg)}';
+    final response = await _dio.post<Map<String, dynamic>>(
+      '$groqBaseUrl/chat/completions',
+      options: Options(headers: {
+        'Authorization': 'Bearer $_groqKey',
+        'Content-Type': 'application/json',
+      }),
+      data: {
+        'model': _groqModel,
+        'max_tokens': maxTokens,
+        'temperature': 0.2,
+        'messages': [
+          {
+            'role': 'user',
+            'content': textOnly
+                ? prompt
+                : [
+                    {'type': 'text', 'text': prompt},
+                    {
+                      'type': 'image_url',
+                      'image_url': {'url': dataUrl},
+                    },
+                  ],
+          },
+        ],
+      },
+    );
+    final choices = response.data?['choices'];
+    if (choices is List && choices.isNotEmpty) {
+      final message = choices.first is Map ? (choices.first as Map)['message'] : null;
+      final content = message is Map ? message['content'] : null;
+      if (content is String && content.trim().isNotEmpty) return content;
+    }
+    return null;
+  }
+
   Future<String?> _describeRemotely(
     Uint8List jpeg, {
     required bool arabic,
@@ -755,6 +947,26 @@ class VisionService {
       return null;
     }
     return null;
+  }
+
+  /// Fast on-device-only description (ML Kit labels → one spoken sentence).
+  ///
+  /// Used by Live Assist as the *interim* line while the cloud model is still
+  /// thinking: the user hears "فيه كرسي وترابيزة قدامك" within a fraction of a
+  /// second instead of waiting in silence for the rich description. Never
+  /// throws — an unavailable detector returns [VisionSource.unavailable].
+  Future<VisionDescription> describeOnDeviceFast(
+    Uint8List jpeg, {
+    required bool arabic,
+  }) async {
+    if (jpeg.isEmpty) {
+      return const VisionDescription(
+        source: VisionSource.unavailable,
+        note: 'empty_frame',
+      );
+    }
+    final frame = await _prepareFrame(jpeg);
+    return _describeOnDevice(frame, arabic: arabic);
   }
 
   Future<VisionDescription> _describeOnDevice(

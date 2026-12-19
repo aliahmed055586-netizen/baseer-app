@@ -19,6 +19,7 @@ import '../../../../core/services/vibration_service.dart';
 import '../../../../core/services/voice_ui_service.dart';
 import '../../../../core/voice/global_voice_controller.dart';
 import '../../../../core/widgets/accessible_control.dart';
+import '../widgets/device_control_settings_card.dart';
 import '../widgets/egyptian_voice_settings_card.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -161,6 +162,13 @@ class SettingsScreen extends StatelessWidget {
                         AppColors.amber,
                       ),
                       (
+                        VisionProviderPreference.groq,
+                        'vision_provider_groq',
+                        'vision_provider_groq_desc',
+                        Icons.bolt,
+                        AppColors.cyan,
+                      ),
+                      (
                         VisionProviderPreference.onDevice,
                         'vision_provider_ondevice',
                         'vision_provider_ondevice_desc',
@@ -174,6 +182,9 @@ class SettingsScreen extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(height: AppSpacing.md),
+          SectionHeader(title: 'device_control_section'.tr()),
+          const DeviceControlSettingsCard(),
           const SizedBox(height: AppSpacing.md),
           SectionHeader(title: 'live_assist_personalization'.tr()),
           BlocBuilder<HapticCubit, HapticState>(

@@ -23,6 +23,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
 
     <!-- Bluetooth: Meta glasses + headset routing -->
@@ -56,6 +58,12 @@
         <intent>
             <action android:name="android.intent.action.GET_CONTENT"/>
             <data android:mimeType="*/*"/>
+        </intent>
+        <!-- Launcher apps, so voice "open WhatsApp" can resolve any installed
+             app by its spoken/Arabic name (DeviceControlPlugin.launchApp). -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
     </queries>
 
@@ -141,6 +149,62 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
+
+        <!-- Phone control: reads/acts on other apps' UI for voice commands.
+             This is an accessibility tool for blind users (Play declaration
+             required at upload; the service only acts on user-spoken words). -->
+        <service
+            android:name=".BaseerAccessibilityService"
+            android:exported="true"
+            android:label="بصير — التحكم في التليفون"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/baseer_accessibility_service"/>
+        </service>
+
+        <!-- Wake word "يا بصير": always-on microphone foreground service. -->
+        <service
+            android:name=".WakeWordService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone"/>
+
+        <!-- Floating bubble over other apps. -->
+        <service
+            android:name=".OverlayBubbleService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating accessibility bubble that summons the Baseer assistant"/>
+        </service>
+
+        <!-- Reads notifications aloud on request when the user grants access. -->
+        <service
+            android:name=".NotificationCollectorService"
+            android:exported="false"
+            android:label="بصير — قراءة الإشعارات"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+        </service>
+
+        <!-- Restarts the wake-word service after reboot when left enabled. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+            </intent-filter>
+        </receiver>
 
         <!-- Keeps image picking working on Android 13+ without extra permissions -->
         <provider

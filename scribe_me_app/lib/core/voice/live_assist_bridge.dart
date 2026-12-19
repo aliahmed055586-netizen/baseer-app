@@ -37,6 +37,11 @@ class LiveAssistBridge {
   /// the session is running its own recogniser instead.
   Future<bool> Function()? toggleGlobalListening;
 
+  /// Starts a live session if none is running. Wired by the Live Assist
+  /// screen; used by the wake-word path ("يا بصير" with the screen off must
+  /// land in a running description, not on a start button the user cannot see).
+  Future<void> Function()? startSession;
+
   bool get attached => walkingMode != null;
 
   void attach({
@@ -48,6 +53,7 @@ class LiveAssistBridge {
     bool Function()? globalMicOwns,
     bool Function()? tabVisible,
     Future<bool> Function()? toggleGlobalListening,
+    Future<void> Function()? startSession,
   }) {
     this.walkingMode = walkingMode;
     this.askVision = askVision;
@@ -57,6 +63,7 @@ class LiveAssistBridge {
     this.globalMicOwns = globalMicOwns;
     this.tabVisible = tabVisible;
     this.toggleGlobalListening = toggleGlobalListening;
+    this.startSession = startSession;
   }
 
   void detach() {
@@ -68,5 +75,6 @@ class LiveAssistBridge {
     globalMicOwns = null;
     tabVisible = null;
     toggleGlobalListening = null;
+    startSession = null;
   }
 }

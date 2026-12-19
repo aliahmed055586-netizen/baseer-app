@@ -19,6 +19,7 @@ identify who is speaking or where.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -42,6 +43,19 @@ HAMSA_URL = os.environ.get("HAMSA_TTS_URL", "https://api.tryhamsa.com/v1/realtim
 # Egyptian-dialect speakers, by name, for the realtime endpoint.
 HAMSA_SPEAKERS = {"ar-EG-ShakirNeural": "Samir", "ar-EG-SalmaNeural": "Mariam"}
 HAMSA_TIMEOUT = 30
+
+# Edge TTS: Microsoft's free read-aloud endpoint serving the *same* ar-EG
+# neural voices as paid Azure (Salma/Shakir). The `edge-tts` package is an
+# optional install (`pip install edge-tts`): when it is absent the proxy simply
+# skips this tier and goes straight to Azure, so the stdlib-only deployment
+# keeps working. Microsoft offers no SLA on this endpoint, which is exactly
+# why it sits between Hamsa and Azure rather than replacing either.
+EDGE_ENABLED = os.environ.get("EDGE_TTS_ENABLED", "1").lower() not in ("0", "false", "no", "off")
+EDGE_TIMEOUT = 30
+try:  # optional dependency, imported lazily so a missing package is not fatal
+    import edge_tts as _edge_tts
+except Exception:  # ImportError, or a broken/partial install
+    _edge_tts = None
 
 HOST = os.environ.get("TTS_PROXY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("TTS_PROXY_PORT", "8765"))
@@ -109,6 +123,10 @@ class HamsaError(RuntimeError):
     pass
 
 
+class EdgeError(RuntimeError):
+    pass
+
+
 def synthesize_hamsa(text: str, voice: str) -> bytes:
     """Calls Hamsa's realtime TTS and returns WAV bytes.
 
@@ -134,6 +152,68 @@ def synthesize_hamsa(text: str, voice: str) -> bytes:
     )
     with urllib.request.urlopen(request, timeout=HAMSA_TIMEOUT) as response:
         audio = response.read()
+    return audio
+
+
+def _edge_rate(rate: str) -> str:
+    """Azure-style rate ("-12%"/"0%") -> edge-tts rate ("-12%"/"+0%")."""
+    rate = (rate or "0%").strip()
+    if rate.endswith("%") and rate[:-1].lstrip("+-").isdigit():
+        return rate if rate[0] in "+-" else f"+{rate}"
+    return "+0%"
+
+
+def _edge_pitch(pitch: str) -> str:
+    """Azure-style pitch percentage -> edge-tts pitch in Hz ("+0Hz").
+
+    Edge wants an absolute Hz offset; doubling the percentage is a close
+    enough musical approximation for the -20%..+20% range the app uses, and
+    the exact contour matters far less than the Egyptian voice itself.
+    """
+    pitch = (pitch or "0%").strip()
+    try:
+        pct = int(pitch.rstrip("%"))
+    except ValueError:
+        return "+0Hz"
+    hz = max(-200, min(200, pct * 2))
+    return f"{hz:+d}Hz"
+
+
+async def _collect_edge_audio(text: str, voice: str, rate: str, pitch: str) -> bytes:
+    communicate = _edge_tts.Communicate(
+        text.strip(),
+        voice,
+        rate=_edge_rate(rate),
+        pitch=_edge_pitch(pitch),
+    )
+    audio = bytearray()
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio":
+            audio.extend(chunk.get("data") or b"")
+    return bytes(audio)
+
+
+def synthesize_edge(text: str, voice: str, rate: str = "0%", pitch: str = "0%") -> bytes:
+    """Calls Microsoft's free Edge read-aloud endpoint; returns MP3 bytes.
+
+    Same ar-EG voices as Azure (this is the endpoint the Edge browser reads
+    pages aloud with), so swapping it in costs nothing in voice quality —
+    only in reliability guarantees, which is why Azure remains the last tier.
+    """
+    if not EDGE_ENABLED or _edge_tts is None:
+        raise EdgeError("edge_not_configured")
+    try:
+        audio = asyncio.run(
+            asyncio.wait_for(
+                _collect_edge_audio(text, voice, rate, pitch), timeout=EDGE_TIMEOUT
+            )
+        )
+    except EdgeError:
+        raise
+    except Exception as exc:  # network, protocol drift, timeout — all the same to the caller
+        raise EdgeError(f"edge_failed: {exc}") from exc
+    if not audio:
+        raise EdgeError("edge_empty_audio")
     return audio
 
 
@@ -166,7 +246,10 @@ def cache_key(text: str, voice: str, rate: str, pitch: str, pause: str) -> str:
 
 # The engine is part of the cached entry, in its file extension: a cached Hamsa
 # WAV must never be served labelled as Azure MP3 (or the reverse).
-_ENGINE_EXT = {"hamsa": "wav", "azure": "mp3"}
+# Edge gets its own suffix even though it also returns MP3: an Edge file must
+# never be served labelled as Azure (the X-TTS-Engine header is how the app
+# and the logs tell which tier produced a clip).
+_ENGINE_EXT = {"hamsa": "wav", "azure": "mp3", "edge": "edge.mp3"}
 
 
 def cache_get(key: str) -> tuple[bytes, str] | None:
@@ -266,9 +349,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         started = time.monotonic()
-        engine = "hamsa" if HAMSA_KEY else "azure"
+        engine = "hamsa" if HAMSA_KEY else ("edge" if EDGE_ENABLED else "azure")
         audio: bytes | None = None
         hamsa_error: str | None = None
+        edge_error: str | None = None
 
         if HAMSA_KEY:
             try:
@@ -287,15 +371,29 @@ class Handler(BaseHTTPRequestHandler):
                 hamsa_error = f"hamsa_http_{exc.code}"
             if hamsa_error:
                 # The primary engine failing is expected (offline, quota); the
-                # fallback is the whole reason this proxy exists.
-                print(f"[tts-proxy] hamsa failed ({hamsa_error}); falling back to azure", flush=True)
-                engine = "azure"
+                # fallback chain is the whole reason this proxy exists.
+                print(f"[tts-proxy] hamsa failed ({hamsa_error}); falling back", flush=True)
+
+        if audio is None and EDGE_ENABLED and _edge_tts is not None:
+            # Free tier: same Microsoft ar-EG voices as Azure, no key, no SLA.
+            # Tried before Azure so a missing Azure key (or its per-character
+            # bill) never silences the app while a free voice is available.
+            try:
+                audio = synthesize_edge(text, voice, rate, pitch)
+                engine = "edge"
+            except EdgeError as exc:
+                edge_error = str(exc)
+                print(f"[tts-proxy] edge failed ({edge_error}); falling back to azure", flush=True)
+            except Exception as exc:  # defensive: a tier must never 500 the request
+                edge_error = f"edge_failed: {exc}"
+                print(f"[tts-proxy] edge failed ({edge_error}); falling back to azure", flush=True)
 
         if audio is None:
+            engine = "azure"
             try:
                 audio = synthesize(build_ssml(text, voice, rate, pitch, pause))
             except AzureError as exc:
-                self._json(503, {"error": hamsa_error or str(exc)})
+                self._json(503, {"error": hamsa_error or edge_error or str(exc)})
                 return
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 self._json(503, {"error": f"azure_unreachable: {exc}"})

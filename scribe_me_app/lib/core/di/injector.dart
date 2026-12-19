@@ -16,6 +16,7 @@ import '../services/document_extraction_service.dart';
 import '../services/pdf_raster_service.dart';
 import '../services/speech_service.dart';
 import '../services/permission_service.dart';
+import '../services/device_control_service.dart';
 import '../services/platform_bridge.dart';
 import '../services/tts_service.dart';
 import '../services/vision_service.dart';
@@ -53,6 +54,7 @@ class Injector {
     getIt.registerSingleton<HiveService>(hive);
     getIt.registerSingleton<SecureStorageService>(secure);
     getIt.registerLazySingleton<PlatformBridge>(PlatformBridge.new);
+    getIt.registerLazySingleton<DeviceControlService>(DeviceControlService.new);
     getIt.registerLazySingleton<AnalyticsService>(AnalyticsService.new);
     getIt.registerLazySingleton<PermissionService>(PermissionService.new);
     getIt.registerLazySingleton<TtsService>(TtsService.new);

@@ -79,6 +79,12 @@ class LiveAssistScreen extends StatelessWidget {
             await controller.toggle();
             return controller.listening;
           },
+          // Wake-word / bubble entry: start the description hands-free.
+          startSession: () async {
+            if (!cubit.state.isLive) {
+              await cubit.startSession();
+            }
+          },
         );
         return cubit;
       },

@@ -37,6 +37,8 @@ class PrefsService {
   static const String _kVibrationAlerts = 'vibration_alerts';
   static const String _kVoiceUiGuidance = 'voice_ui_guidance';
   static const String _kGlobalVoice = 'global_voice';
+  static const String _kWakeWord = 'wake_word_enabled';
+  static const String _kOverlayBubble = 'overlay_bubble_enabled';
 
   /// Egyptian neural voice preferences (azure TTS path).
   static const String _kEgyptianVoice = 'egyptian_voice';
@@ -140,6 +142,17 @@ class PrefsService {
   /// Always-listening voice navigation across the whole app.
   bool get globalVoice => _prefs.getBool(_kGlobalVoice) ?? true;
   Future<void> setGlobalVoice(bool value) => _prefs.setBool(_kGlobalVoice, value);
+
+  /// Wake word ("يا بصير") background service. Off by default until the user
+  /// opts in: it keeps the microphone open, which costs battery and must be a
+  /// conscious choice (mirrored to the native side for boot restart).
+  bool get wakeWordEnabled => _prefs.getBool(_kWakeWord) ?? false;
+  Future<void> setWakeWordEnabled(bool value) => _prefs.setBool(_kWakeWord, value);
+
+  /// Floating Baseer bubble over other apps.
+  bool get overlayBubbleEnabled => _prefs.getBool(_kOverlayBubble) ?? false;
+  Future<void> setOverlayBubbleEnabled(bool value) =>
+      _prefs.setBool(_kOverlayBubble, value);
 
   bool get liveAssistAudioEnabled => _prefs.getBool(_kLiveAssistAudio) ?? true;
   Future<void> setLiveAssistAudio(bool v) => _prefs.setBool(_kLiveAssistAudio, v);

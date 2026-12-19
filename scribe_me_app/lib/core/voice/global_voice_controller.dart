@@ -10,6 +10,7 @@ import '../services/voice_intent.dart';
 import '../services/voice_ui_service.dart';
 import 'ai_action_router.dart';
 import 'ai_voice_action_executor.dart';
+import 'device_voice_parser.dart';
 import 'voice_action.dart';
 import 'voice_command.dart';
 
@@ -261,6 +262,22 @@ class GlobalVoiceController {
     if (command.isNavigation) {
       await _runLocalCommand(command);
       return;
+    }
+
+    // 3. Phone-control phrases ("افتح واتساب", "شغّل الكشاف", "اقرأ إشعاراتي")
+    //    run locally through the executor before anything camera/document:
+    //    "اقرأ الإشعارات" contains اقرأ, and the camera branch below would
+    //    otherwise file it as "read the text in view". The parser only claims
+    //    phrases that are unambiguously about the phone, so in-app routing
+    //    below is untouched for everything else.
+    final deviceAction = DeviceVoiceParser.parse(transcript);
+    final deviceExecutor = executor;
+    if (deviceAction != null && deviceExecutor != null) {
+      AppLogger.instance.log('voice', 'phone control (local): $deviceAction');
+      if (await deviceExecutor.execute(deviceAction)) {
+        _lastAction = deviceAction;
+        return;
+      }
     }
 
     final wantsCamera =

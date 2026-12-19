@@ -37,6 +37,13 @@ class ProxyTest(unittest.TestCase):
         # tests below stay deterministic. Hamsa tests switch it on themselves.
         self.old_hamsa_key = proxy.HAMSA_KEY
         proxy.HAMSA_KEY = ""
+        # Edge stays off unless a test switches it on: otherwise a machine with
+        # `edge-tts` installed would make the Azure-path tests below reach the
+        # real Microsoft endpoint instead of the fake.
+        self.old_edge_enabled = proxy.EDGE_ENABLED
+        self.old_edge_tts = proxy._edge_tts
+        self.old_synthesize_edge = proxy.synthesize_edge
+        proxy.EDGE_ENABLED = False
         proxy.CACHE_DIR = Path(__file__).parent / "test_cache"
         self.old_region = proxy.AZURE_REGION
         proxy.AZURE_REGION = "westeurope"
@@ -53,6 +60,9 @@ class ProxyTest(unittest.TestCase):
         self.server.server_close()
         proxy.AZURE_REGION = self.old_region
         proxy.HAMSA_KEY = self.old_hamsa_key
+        proxy.EDGE_ENABLED = self.old_edge_enabled
+        proxy._edge_tts = self.old_edge_tts
+        proxy.synthesize_edge = self.old_synthesize_edge
         for f in (proxy.CACHE_DIR).glob("*.*"):
             f.unlink(missing_ok=True)
 
@@ -222,6 +232,66 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["hamsa"], "configured")
         self.assertEqual(payload["azure"], "configured")
+
+    # ------------------------------------------------------------------ Edge
+
+    def _use_edge(self, fail: bool = False):
+        """Switches the free Edge tier on with a fake engine."""
+        proxy.EDGE_ENABLED = True
+        proxy._edge_tts = object()  # any non-None stand-in for the package
+        calls = []
+
+        def fake_edge(text: str, voice: str, rate: str = "0%", pitch: str = "0%") -> bytes:
+            calls.append((text, voice, rate, pitch))
+            if fail:
+                raise proxy.EdgeError("edge_failed: blocked")
+            return b"\xff\xfb" + b"e" * 64
+
+        proxy.synthesize_edge = fake_edge
+        return calls
+
+    def test_edge_serves_when_hamsa_missing_and_azure_never_asked(self):
+        calls = self._use_edge()
+        s, body, h = self.post({"text": "اهلا بيك", "voice": "ar-EG-SalmaNeural"})
+        self.assertEqual(s, 200)
+        self.assertEqual(h.get("X-TTS-Engine"), "edge")
+        self.assertEqual(h.get("Content-Type"), "audio/mpeg")
+        self.assertEqual(calls, [("اهلا بيك", "ar-EG-SalmaNeural", "0%", "0%")])
+        self.assertEqual(self.fake.calls, [])
+
+    def test_edge_is_cached_as_edge_not_azure(self):
+        self._use_edge()
+        self.post({"text": "اهلا بيك"})
+        _, _, h = self.post({"text": "اهلا بيك"})
+        self.assertEqual(h.get("X-Cache"), "HIT")
+        self.assertEqual(h.get("X-TTS-Engine"), "edge")
+
+    def test_edge_failure_falls_back_to_azure(self):
+        self._use_edge(fail=True)
+        s, _, h = self.post({"text": "اهلا بيك"})
+        self.assertEqual(s, 200)
+        self.assertEqual(h.get("X-TTS-Engine"), "azure")
+        self.assertEqual(len(self.fake.calls), 1)
+
+    def test_hamsa_failure_falls_back_to_edge_before_azure(self):
+        def boom(text: str, voice: str) -> bytes:
+            raise proxy.HamsaError("hamsa_down")
+
+        proxy.HAMSA_KEY = "test-hamsa-key"
+        proxy.synthesize_hamsa = boom
+        self._use_edge()
+        s, _, h = self.post({"text": "اهلا بيك"})
+        self.assertEqual(s, 200)
+        self.assertEqual(h.get("X-TTS-Engine"), "edge")
+        self.assertEqual(self.fake.calls, [])
+
+    def test_edge_rate_and_pitch_translation(self):
+        self.assertEqual(proxy._edge_rate("-12%"), "-12%")
+        self.assertEqual(proxy._edge_rate("0%"), "+0%")
+        self.assertEqual(proxy._edge_rate("12%"), "+12%")
+        self.assertEqual(proxy._edge_pitch("0%"), "+0Hz")
+        self.assertEqual(proxy._edge_pitch("-10%"), "-20Hz")
+        self.assertEqual(proxy._edge_pitch("junk"), "+0Hz")
 
 
 if __name__ == "__main__":
